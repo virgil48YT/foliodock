@@ -1558,8 +1558,8 @@ class MainActivity : Activity() {
     }
 
     private fun appVersionName(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "4.0"
-    } catch (_: Exception) { "4.0" }
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "4.1"
+    } catch (_: Exception) { "4.1" }
 
     private fun about() {
         AlertDialog.Builder(this).setTitle("FolioDock · ${appVersionName()}")

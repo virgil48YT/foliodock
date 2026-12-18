@@ -10,9 +10,9 @@ android {
         applicationId = "app.foliodock"
         minSdk = 26
         targetSdk = 35
-        // Android compares this integer, not the displayed version name. Keep above 3.0.
-        versionCode = 400000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
-        versionName = "4.0"
+        // Android compares this integer, not the displayed version name. Keep above 4.0.
+        versionCode = 410000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
+        versionName = "4.1"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
