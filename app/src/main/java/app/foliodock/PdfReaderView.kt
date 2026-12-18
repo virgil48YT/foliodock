@@ -248,6 +248,26 @@ class PdfReaderView(
         surface.updateNightMode()
     }
 
+    /** Render the current page at crisp resolution for PNG sharing. */
+    fun exportCurrentPageBitmap(onResult: (Bitmap?) -> Unit) {
+        val pageIdx = currentPage
+        worker.execute {
+            val bmp = try {
+                val r = renderer ?: return@execute post { onResult(null) }
+                if (closed || pageIdx !in 0 until totalPages) null
+                else r.openPage(pageIdx).use { p ->
+                    val w = p.width.coerceIn(1080, 1800)
+                    val h = (w.toFloat() * p.height / p.width.coerceAtLeast(1)).roundToInt().coerceIn(1, 3200)
+                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                        it.eraseColor(Color.WHITE)
+                        p.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    }
+                }
+            } catch (_: Exception) { null }
+            post { onResult(bmp) }
+        }
+    }
+
     private fun recomputeLayout(viewW: Int, viewH: Int) {
         if (pageRatios.isEmpty() || viewW <= 0) return
         val newBase = (viewW - sideMargin * 2f).coerceAtLeast(100f)

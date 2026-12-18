@@ -7,10 +7,13 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.os.Build
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
@@ -153,6 +156,23 @@ object AppTheme {
             cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             setStroke(dp(ctx, 1), Color.rgb(30, 30, 36))
         }
+    }
+
+    /** Subtle tactile tick for switches, tabs, bookmarks, and pins. */
+    fun hapticTick(view: View?) {
+        view?.performHapticFeedback(
+            if (Build.VERSION.SDK_INT >= 21) HapticFeedbackConstants.CLOCK_TICK
+            else HapticFeedbackConstants.VIRTUAL_KEY
+        )
+    }
+
+    /** Apply hardware frosted blur behind modal sheets on Android 12+ in Liquid Glass mode. */
+    fun setBackdropBlur(view: View?, enabled: Boolean) {
+        if (view == null || Build.VERSION.SDK_INT < 31) return
+        view.setRenderEffect(
+            if (enabled && isGlass) RenderEffect.createBlurEffect(22f, 22f, Shader.TileMode.CLAMP)
+            else null
+        )
     }
 
     /** Smooth iOS-inspired subtle scale press feedback. */

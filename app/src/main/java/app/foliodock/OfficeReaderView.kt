@@ -165,6 +165,7 @@ class OfficeReaderView(
         configureSlideNavigation()
     }
 
+    fun goToPage(index: Int) { if (!pageLoading && index in 0 until pageCount) selectPage(index) }
     fun nextPage() { if (!pageLoading && pageIndex + 1 < pageCount) selectPage(pageIndex + 1) }
     fun previousPage() { if (!pageLoading && pageIndex > 0) selectPage(pageIndex - 1) }
     fun showPageChooser() {
@@ -185,6 +186,15 @@ class OfficeReaderView(
     fun setNightMode(enabled: Boolean) {
         nightMode = enabled
         surface.updateNightMode()
+    }
+    /** Capture the currently visible rendered Office surface as a Bitmap for PNG sharing. */
+    fun captureSnapshot(): Bitmap? {
+        if (closed || failed || surface.width <= 0 || surface.height <= 0) return null
+        return try {
+            Bitmap.createBitmap(surface.width, surface.height, Bitmap.Config.ARGB_8888).also { bmp ->
+                surface.draw(Canvas(bmp))
+            }
+        } catch (_: Exception) { null }
     }
     fun fitWidth() {
         val geometry = page ?: return

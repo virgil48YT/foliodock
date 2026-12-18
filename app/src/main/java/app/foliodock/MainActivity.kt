@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -138,7 +139,7 @@ class MainActivity : Activity() {
 
     private fun loadImportedCopies(): List<LibraryEntry> =
         directory.listFiles()?.filter {
-            it.isFile && !it.name.endsWith(".part") && !it.name.startsWith("scan-")
+            it.isFile && !it.name.endsWith(".part") && !it.name.startsWith("scan-") && !it.name.startsWith("export-")
         }?.map {
             LibraryEntry(it, prefs.getString("name_${it.name}", it.name) ?: it.name,
                 it.length(), prefs.getLong("time_${it.name}", it.lastModified()), false)
@@ -166,9 +167,65 @@ class MainActivity : Activity() {
 
     private fun isPinned(entry: LibraryEntry) = prefs.getBoolean(entry.pinKey, false)
     private fun togglePinned(entry: LibraryEntry) {
+        AppTheme.hapticTick(root)
         val next = !isPinned(entry)
         prefs.edit().putBoolean(entry.pinKey, next).apply()
         toast(if (next) "Pinned to top." else "Unpinned.")
+    }
+
+    private fun bookmarksFor(file: File): List<Int> =
+        prefs.getStringSet("bm_${file.name}", null)
+            ?.mapNotNull { it.toIntOrNull() }?.sorted() ?: emptyList()
+
+    private fun toggleBookmark(file: File, pageIndex: Int): Boolean {
+        AppTheme.hapticTick(root)
+        val current = bookmarksFor(file).toMutableSet()
+        val added = if (pageIndex in current) {
+            current.remove(pageIndex); false
+        } else {
+            current.add(pageIndex); true
+        }
+        prefs.edit().putStringSet("bm_${file.name}", current.map { it.toString() }.toSet()).apply()
+        return added
+    }
+
+    private fun shareBitmapAsPng(bitmap: Bitmap?, label: String) {
+        if (bitmap == null) { toast("Could not capture current page."); return }
+        worker.execute {
+            try {
+                // Clean old temp PNG exports
+                directory.listFiles()?.filter { it.isFile && it.name.startsWith("export-") }?.forEach { it.delete() }
+                val outFile = File(directory, "export-${System.currentTimeMillis()}.png")
+                FileOutputStream(outFile).use { stream ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 95, stream)
+                }
+                bitmap.recycle()
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        val uri = sharingUri(outFile)
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri(label, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        try { startActivity(Intent.createChooser(send, "Share page as PNG")) }
+                        catch (_: Exception) { toast("No sharing app is available.") }
+                    }
+                }
+            } catch (_: Exception) {
+                bitmap.recycle()
+                runOnUiThread { if (!isDestroyed) toast("Could not export page as PNG.") }
+            }
+        }
+    }
+
+    private fun openUpdatePage() {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/virgil48YT/foliodock/releases/latest")))
+        } catch (_: Exception) {
+            toast("No browser available to check for updates.")
+        }
     }
 
     private fun savedPosition(file: File): Int = prefs.getInt("pos_${file.name}", 0).coerceAtLeast(0)
@@ -422,6 +479,10 @@ class MainActivity : Activity() {
                     IconKind.INFO, "About FolioDock", value = "v${appVersionName()}"
                 ) { about() },
                 SettingsSheet.Item.Action(
+                    IconKind.UPDATE, "Check for updates", value = "Releases",
+                    subtitle = "Opens GitHub Releases (no network permission used)"
+                ) { openUpdatePage() },
+                SettingsSheet.Item.Action(
                     IconKind.SHIELD, "Privacy & security", value = "Offline"
                 ) {
                     error("Privacy & security", "FolioDock declares zero network permissions, no analytics, no ads, and no cloud sync.\n\nOnly local storage permissions are used for scanning. LibreOffice runs offline with macros disabled and security set to Very High. Android backups are disabled.")
@@ -442,6 +503,7 @@ class MainActivity : Activity() {
         val dialog = AlertDialog.Builder(this).setTitle("App theme")
             .setSingleChoiceItems(modes.map { "${it.label}\n${it.subtitle}" }.toTypedArray(), currentIdx) { d, idx ->
                 val selected = modes[idx]
+                AppTheme.hapticTick(root)
                 AppTheme.mode = selected
                 prefs.edit().putString("app_theme", selected.id).apply()
                 d.dismiss()
@@ -493,6 +555,37 @@ class MainActivity : Activity() {
                 chip.background = AppTheme.pill(this, active = selected, radiusDp = 20)
                 tv.setTextColor(if (selected) AppTheme.pillActiveInk else AppTheme.ink)
                 tv.setTypeface(tv.typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+            }
+        }
+
+        // "Continue reading" banner for the last opened document (Files tab only)
+        if (!recentOnly) {
+            val lastFileName = prefs.getString("last_opened_file", null)
+            val lastFile = lastFileName?.let { File(directory, it) }
+            if (lastFile != null && lastFile.isFile) {
+                val lastName = prefs.getString("name_${lastFile.name}", lastFile.name) ?: lastFile.name
+                val lastPage = savedPosition(lastFile) + 1
+                val lastExt = DocumentParser.extension(lastName)
+                val resumeCard = row().apply {
+                    background = AppTheme.card(this@MainActivity, 16)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    isClickable = true
+                    isFocusable = true
+                }
+                AppTheme.attachPressEffect(resumeCard)
+                resumeCard.addView(DocBadgeView(this, lastExt, sizeDp = 40, withTile = true),
+                    LinearLayout.LayoutParams(dp(40), dp(40)))
+                val col = column().apply { setPadding(dp(12), 0, dp(8), 0) }
+                col.add(label("CONTINUE READING", 10.5f, AppTheme.accentBlue, true))
+                col.add(label(lastName, 14.5f, AppTheme.ink, true).apply {
+                    setSingleLine(); ellipsize = TextUtils.TruncateAt.END
+                })
+                col.add(label("Resume · Page $lastPage", 12f, AppTheme.muted))
+                resumeCard.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+                resumeCard.addView(LineIconView(this, IconKind.CHEVRON, AppTheme.muted, sizeDp = 16, strokeDp = 1.8f),
+                    LinearLayout.LayoutParams(dp(16), dp(16)))
+                resumeCard.setOnClickListener { open(lastFile) }
+                content.addView(resumeCard, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(8), 0, dp(2)) })
             }
         }
 
@@ -674,18 +767,19 @@ class MainActivity : Activity() {
             }
         }
         bar.addView(tab(IconKind.FOLDER, "Files", activeTab == HomeTab.FILES) {
-            activeTab = HomeTab.FILES; showLibrary()
+            AppTheme.hapticTick(bar); activeTab = HomeTab.FILES; showLibrary()
         }, LinearLayout.LayoutParams(0, -1, 1f))
         bar.addView(tab(IconKind.SCAN, if (scanRunning) "Stop" else "Scan", false) {
+            AppTheme.hapticTick(bar)
             if (scanRunning) { cancelScan.set(true); toast("Stopping scan…") }
             else if (hasStorageAccess()) { activeTab = HomeTab.FILES; scanDevice() }
             else explainStorage()
         }, LinearLayout.LayoutParams(0, -1, 1f))
         bar.addView(tab(IconKind.CLOCK, "Recent", activeTab == HomeTab.RECENT) {
-            activeTab = HomeTab.RECENT; showLibrary()
+            AppTheme.hapticTick(bar); activeTab = HomeTab.RECENT; showLibrary()
         }, LinearLayout.LayoutParams(0, -1, 1f))
         bar.addView(tab(IconKind.SETTINGS, "Settings", activeTab == HomeTab.SETTINGS) {
-            activeTab = HomeTab.SETTINGS; showLibrary()
+            AppTheme.hapticTick(bar); activeTab = HomeTab.SETTINGS; showLibrary()
         }, LinearLayout.LayoutParams(0, -1, 1f))
         return bar
     }
@@ -808,10 +902,11 @@ class MainActivity : Activity() {
             )),
             SettingsSheet.Group("Info", listOf(
                 SettingsSheet.Item.Action(IconKind.INFO, "About FolioDock", value = "v${appVersionName()}") { about() },
+                SettingsSheet.Item.Action(IconKind.UPDATE, "Check for updates", value = "Releases") { openUpdatePage() },
                 SettingsSheet.Item.Action(IconKind.LICENSE, "Open-source licenses") { showLicenses() }
             ))
         )
-        SettingsSheet.showSheet(this, "FolioDock", "v${appVersionName()} · Offline Reader", groups)
+        SettingsSheet.showSheet(this, "FolioDock", "v${appVersionName()} · Offline Reader", groups, blurTarget = root)
     }
 
     private fun showDeviceFileMenu(entry: LibraryEntry, onChanged: () -> Unit) {
@@ -826,7 +921,7 @@ class MainActivity : Activity() {
                 }
             ))
         )
-        SettingsSheet.showSheet(this, entry.name, "${formatSize(entry.size)} · Device file", groups)
+        SettingsSheet.showSheet(this, entry.name, "${formatSize(entry.size)} · Device file", groups, blurTarget = root)
     }
 
     private fun openDeviceFile(source: File) {
@@ -956,7 +1051,10 @@ class MainActivity : Activity() {
         chromeVisible = true
         currentName = prefs.getString("name_${file.name}", file.name) ?: file.name
         val originalName = currentName
-        prefs.edit().putLong("time_${file.name}", System.currentTimeMillis()).apply()
+        prefs.edit()
+            .putLong("time_${file.name}", System.currentTimeMillis())
+            .putString("last_opened_file", file.name)
+            .apply()
         val initialPage = savedPosition(file)
         sectionIndex = restoreSection ?: 0
         rowStart = restoreRow ?: 0
@@ -1097,6 +1195,38 @@ class MainActivity : Activity() {
         }
 
         val navItems = mutableListOf<SettingsSheet.Item>()
+        val activePageIdx = when {
+            office != null -> (office?.currentPage ?: 1) - 1
+            pdf != null -> pdf?.currentPageIndex ?: 0
+            else -> sectionIndex
+        }
+        val bms = bookmarksFor(file)
+        val isBookmarked = activePageIdx in bms
+        if (office != null || pdf != null || (document?.sections?.size ?: 0) > 1) {
+            navItems += SettingsSheet.Item.Action(
+                IconKind.BOOKMARK,
+                if (isBookmarked) "Remove bookmark" else "Bookmark this page",
+                value = "Page ${activePageIdx + 1}"
+            ) {
+                val added = toggleBookmark(file, activePageIdx)
+                toast(if (added) "Bookmarked page ${activePageIdx + 1}." else "Removed bookmark.")
+            }
+            if (bms.isNotEmpty()) {
+                navItems += SettingsSheet.Item.Action(
+                    IconKind.BOOKMARK, "Bookmarks", value = "${bms.size}"
+                ) {
+                    AlertDialog.Builder(this).setTitle("Bookmarks")
+                        .setItems(bms.map { "Page ${it + 1}" }.toTypedArray()) { _, idx ->
+                            val target = bms[idx]
+                            when {
+                                pdf != null -> pdf?.goToPage(target)
+                                office != null -> office?.goToPage(target)
+                                else -> { sectionIndex = target; rowStart = 0; renderSection() }
+                            }
+                        }.setNegativeButton("Close", null).show()
+                }
+            }
+        }
         if (office != null) {
             val cur = office?.currentPage ?: 1
             navItems += SettingsSheet.Item.Action(IconKind.GO_TO, "Go to page / slide / sheet", value = "Page $cur") {
@@ -1158,7 +1288,14 @@ class MainActivity : Activity() {
 
         val actionItems = mutableListOf<SettingsSheet.Item>()
         if (pdf != null) {
+            actionItems += SettingsSheet.Item.Action(IconKind.IMAGE_EXPORT, "Share page as PNG") {
+                pdf?.exportCurrentPageBitmap { bmp -> shareBitmapAsPng(bmp, "$currentName-page.png") }
+            }
             actionItems += SettingsSheet.Item.Action(IconKind.PRINT, "Print PDF") { printPdf(file, currentName) }
+        } else if (office != null) {
+            actionItems += SettingsSheet.Item.Action(IconKind.IMAGE_EXPORT, "Share view as PNG") {
+                shareBitmapAsPng(office?.captureSnapshot(), "$currentName-view.png")
+            }
         }
         actionItems += SettingsSheet.Item.Action(IconKind.SHARE, "Share original") { share(file) }
         actionItems += SettingsSheet.Item.Action(IconKind.EXTERNAL, "Open externally") { external(file) }
@@ -1175,7 +1312,8 @@ class MainActivity : Activity() {
                 SettingsSheet.Group("Navigation", navItems),
                 SettingsSheet.Group("Tools & Search", toolItems),
                 SettingsSheet.Group("Actions", actionItems)
-            )
+            ),
+            blurTarget = root
         )
     }
 
@@ -1413,7 +1551,7 @@ class MainActivity : Activity() {
                 }
             ))
         )
-        SettingsSheet.showSheet(this, entry.name, "${formatSize(entry.size)} · Imported copy", groups)
+        SettingsSheet.showSheet(this, entry.name, "${formatSize(entry.size)} · Imported copy", groups, blurTarget = root)
     }
 
     private fun appVersionName(): String = try {

@@ -155,6 +155,7 @@ object SettingsSheet {
                 val sw = GlassSwitch(ctx, item.initial)
                 row.addView(sw, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(8), 0, 0, 0) })
                 row.setOnClickListener {
+                    AppTheme.hapticTick(row)
                     val next = !sw.isChecked
                     sw.setChecked(next, animate = true)
                     item.onChanged(next)
@@ -165,7 +166,7 @@ object SettingsSheet {
     }
 
     /** Show grouped cards as a smooth slide-up modal sheet (used for Reader 3-dot menu). */
-    fun showSheet(activity: Activity, title: String, subtitle: String = "", groups: List<Group>) {
+    fun showSheet(activity: Activity, title: String, subtitle: String = "", groups: List<Group>, blurTarget: View? = null) {
         if (activity.isFinishing || activity.isDestroyed) return
         fun dp(n: Int) = AppTheme.dp(activity, n)
         val dialog = Dialog(activity)
@@ -249,10 +250,14 @@ object SettingsSheet {
             setDimAmount(0f)
         }
         dialog.setOnShowListener {
+            AppTheme.setBackdropBlur(blurTarget, true)
             sheet.translationY = 140f
             sheet.alpha = 0f
             sheet.animate().translationY(0f).alpha(1f)
                 .setDuration(230L).setInterpolator(DecelerateInterpolator()).start()
+        }
+        dialog.setOnDismissListener {
+            AppTheme.setBackdropBlur(blurTarget, false)
         }
         dialog.show()
     }

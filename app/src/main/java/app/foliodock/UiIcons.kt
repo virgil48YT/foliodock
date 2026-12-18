@@ -17,7 +17,8 @@ enum class IconKind {
     MOON, FIT_WIDTH, BULB, ZOOM_IN, ZOOM_OUT,
     GO_TO, PREV, NEXT, TEXT_PREVIEW, INFO, DETAILS,
     SHARE, EXTERNAL, PRINT, MARKDOWN, CACHE, TRASH,
-    LICENSE, STAR, PALETTE, CHECK, SHIELD
+    LICENSE, STAR, PALETTE, CHECK, SHIELD,
+    BOOKMARK, UPDATE, IMAGE_EXPORT
 }
 
 /**
@@ -295,6 +296,36 @@ class LineIconView(
                 path.close()
                 canvas.drawPath(path, paint)
             }
+            IconKind.BOOKMARK -> {
+                path.moveTo(6.5f * u, 4.5f * v)
+                path.lineTo(17.5f * u, 4.5f * v)
+                path.lineTo(17.5f * u, 20f * v)
+                path.lineTo(12f * u, 15.5f * v)
+                path.lineTo(6.5f * u, 20f * v)
+                path.close()
+                canvas.drawPath(path, paint)
+            }
+            IconKind.UPDATE -> {
+                path.moveTo(12f * u, 4.5f * v)
+                path.lineTo(12f * u, 15f * v)
+                path.moveTo(8f * u, 11f * v)
+                path.lineTo(12f * u, 15f * v)
+                path.lineTo(16f * u, 11f * v)
+                path.moveTo(5f * u, 18.5f * v)
+                path.lineTo(19f * u, 18.5f * v)
+                canvas.drawPath(path, paint)
+            }
+            IconKind.IMAGE_EXPORT -> {
+                rect.set(4f * u, 5f * v, 20f * u, 19f * v)
+                canvas.drawRoundRect(rect, 2f * u, 2f * v, paint)
+                canvas.drawCircle(9f * u, 10f * v, 1.5f * u, fillPaint)
+                path.moveTo(5f * u, 17f * v)
+                path.lineTo(10f * u, 12.5f * v)
+                path.lineTo(13.5f * u, 15.5f * v)
+                path.lineTo(16.5f * u, 12f * v)
+                path.lineTo(19.5f * u, 16f * v)
+                canvas.drawPath(path, paint)
+            }
         }
     }
 }
@@ -319,7 +350,7 @@ class DocBadgeView(
         compactLabel && ext == "pdf" -> "PDF"
         else -> ext.uppercase().take(4).ifBlank { "FILE" }
     }
-    private val colors = badgeColors(ext)
+    private val palette = badgeColors(ext)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val foldPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -332,7 +363,7 @@ class DocBadgeView(
     init {
         if (withTile) {
             background = GradientDrawable().apply {
-                setColor(colors.tileBg)
+                setColor(palette.tileBg)
                 cornerRadius = 12f * density
             }
         }
@@ -367,7 +398,7 @@ class DocBadgeView(
         path.quadTo(left, top, left + r, top)
         path.close()
 
-        fillPaint.color = colors.docFill
+        fillPaint.color = palette.docFill
         canvas.drawPath(path, fillPaint)
 
         // Corner fold highlight
@@ -376,7 +407,7 @@ class DocBadgeView(
         path.lineTo(right, top + fold)
         path.lineTo(right - fold, top + fold)
         path.close()
-        foldPaint.color = colors.foldFill
+        foldPaint.color = palette.foldFill
         canvas.drawPath(path, foldPaint)
 
         // Centered ext label
