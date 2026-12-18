@@ -396,8 +396,11 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(dp(42), dp(42)))
         root.add(header, height = dp(58))
 
+        val contentHost = FrameLayout(this)
+        root.addView(contentHost, LinearLayout.LayoutParams(-1, 0, 1f))
+
         val bodyArea = FrameLayout(this)
-        root.addView(bodyArea, LinearLayout.LayoutParams(-1, 0, 1f))
+        contentHost.addView(bodyArea, FrameLayout.LayoutParams(-1, -1))
 
         if (activeTab == HomeTab.SETTINGS) {
             buildSettingsTab(bodyArea)
@@ -405,12 +408,23 @@ class MainActivity : Activity() {
             buildFilesTab(bodyArea, recentOnly = (activeTab == HomeTab.RECENT))
         }
 
-        root.add(buildBottomNav(), height = dp(60))
+        val navBar = buildBottomNav()
+        if (AppTheme.isGlass) {
+            contentHost.clipChildren = false
+            contentHost.clipToPadding = false
+            contentHost.addView(navBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply {
+                setMargins(dp(14), 0, dp(14), dp(12))
+            })
+        } else {
+            root.add(navBar, height = dp(60))
+        }
     }
 
     private fun buildSettingsTab(parent: FrameLayout) {
-        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
-        val wrapper = column()
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false }
+        val wrapper = column().apply {
+            setPadding(0, 0, 0, if (AppTheme.isGlass) dp(88) else dp(8))
+        }
         wrapper.addView(label("Settings", 26f, AppTheme.ink, true).apply {
             setPadding(dp(20), dp(12), dp(20), dp(4))
         })
@@ -514,8 +528,10 @@ class MainActivity : Activity() {
     }
 
     private fun buildFilesTab(parent: FrameLayout, recentOnly: Boolean) {
-        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
-        val content = column().apply { setPadding(dp(16), dp(4), dp(16), dp(18)) }
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false }
+        val content = column().apply {
+            setPadding(dp(16), dp(4), dp(16), if (AppTheme.isGlass) dp(92) else dp(18))
+        }
         scroll.addView(content)
         parent.addView(scroll, FrameLayout.LayoutParams(-1, -1))
 
@@ -745,43 +761,30 @@ class MainActivity : Activity() {
             }.setNegativeButton("Close", null).show()
     }
 
-    private fun buildBottomNav(): LinearLayout {
-        val bar = row().apply {
-            background = AppTheme.bottomBar(this@MainActivity)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+    private fun buildBottomNav(): View {
+        val navItems = listOf(
+            LiquidNavBar.NavItem(IconKind.FOLDER, "Files"),
+            LiquidNavBar.NavItem(IconKind.SCAN, if (scanRunning) "Stop" else "Scan"),
+            LiquidNavBar.NavItem(IconKind.CLOCK, "Recent"),
+            LiquidNavBar.NavItem(IconKind.SETTINGS, "Settings")
+        )
+        val currentIdx = when (activeTab) {
+            HomeTab.FILES -> 0
+            HomeTab.RECENT -> 2
+            HomeTab.SETTINGS -> 3
         }
-        fun tab(icon: IconKind, title: String, selected: Boolean, onClick: () -> Unit): LinearLayout {
-            val tint = if (selected) AppTheme.accentBlue else AppTheme.muted
-            return LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                isClickable = true
-                isFocusable = true
-                addView(LineIconView(this@MainActivity, icon, tint, sizeDp = 22, strokeDp = if (selected) 2.0f else 1.7f),
-                    LinearLayout.LayoutParams(dp(22), dp(22)))
-                addView(label(title, 11f, tint, bold = selected).apply {
-                    setPadding(0, dp(3), 0, 0)
-                })
-                AppTheme.attachPressEffect(this)
-                setOnClickListener { onClick() }
+        return LiquidNavBar(this, navItems, currentIdx) { index ->
+            when (index) {
+                0 -> { activeTab = HomeTab.FILES; showLibrary() }
+                1 -> {
+                    if (scanRunning) { cancelScan.set(true); toast("Stopping scan…") }
+                    else if (hasStorageAccess()) { activeTab = HomeTab.FILES; scanDevice() }
+                    else explainStorage()
+                }
+                2 -> { activeTab = HomeTab.RECENT; showLibrary() }
+                3 -> { activeTab = HomeTab.SETTINGS; showLibrary() }
             }
         }
-        bar.addView(tab(IconKind.FOLDER, "Files", activeTab == HomeTab.FILES) {
-            AppTheme.hapticTick(bar); activeTab = HomeTab.FILES; showLibrary()
-        }, LinearLayout.LayoutParams(0, -1, 1f))
-        bar.addView(tab(IconKind.SCAN, if (scanRunning) "Stop" else "Scan", false) {
-            AppTheme.hapticTick(bar)
-            if (scanRunning) { cancelScan.set(true); toast("Stopping scan…") }
-            else if (hasStorageAccess()) { activeTab = HomeTab.FILES; scanDevice() }
-            else explainStorage()
-        }, LinearLayout.LayoutParams(0, -1, 1f))
-        bar.addView(tab(IconKind.CLOCK, "Recent", activeTab == HomeTab.RECENT) {
-            AppTheme.hapticTick(bar); activeTab = HomeTab.RECENT; showLibrary()
-        }, LinearLayout.LayoutParams(0, -1, 1f))
-        bar.addView(tab(IconKind.SETTINGS, "Settings", activeTab == HomeTab.SETTINGS) {
-            AppTheme.hapticTick(bar); activeTab = HomeTab.SETTINGS; showLibrary()
-        }, LinearLayout.LayoutParams(0, -1, 1f))
-        return bar
     }
 
     private fun hasStorageAccess(): Boolean = if (Build.VERSION.SDK_INT >= 30)
