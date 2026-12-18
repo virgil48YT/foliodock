@@ -490,7 +490,7 @@ class LiquidNavBar(
         lensRimPaint.shader = LinearGradient(
             0f, lensRect.top, 0f, lensRect.bottom,
             intArrayOf(
-                Color.argb((195 + 55 * press).coerceAtMost(255).roundToInt(), 255, 255, 255),
+                Color.argb((195 + 55 * press).coerceAtMost(255f).roundToInt(), 255, 255, 255),
                 Color.argb((52 + 34 * press).roundToInt(), 255, 255, 255),
                 Color.argb((132 + 48 * press).roundToInt(), 205, 226, 255)
             ),
