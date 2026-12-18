@@ -1,0 +1,259 @@
+package app.foliodock
+
+import android.app.Activity
+import android.app.Dialog
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
+/**
+ * Reusable grouped-card menu and settings panel matching FolioDock 4.0's sleek aesthetic
+ * (uppercase section headers, rounded cards, crisp inset dividers, line icons, and GlassSwitch).
+ */
+object SettingsSheet {
+    sealed class Item {
+        data class Action(
+            val icon: IconKind,
+            val title: String,
+            val value: String = "",
+            val subtitle: String = "",
+            val dismissOnClick: Boolean = true,
+            val onClick: () -> Unit
+        ) : Item()
+
+        data class Toggle(
+            val icon: IconKind,
+            val title: String,
+            val initial: Boolean,
+            val subtitle: String = "",
+            val onChanged: (Boolean) -> Unit
+        ) : Item()
+    }
+
+    data class Group(val header: String, val items: List<Item>)
+
+    fun buildGroupedList(activity: Activity, groups: List<Group>, dismiss: (() -> Unit)? = null): LinearLayout {
+        val ctx = activity
+        fun dp(n: Int) = AppTheme.dp(ctx, n)
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(20))
+        }
+        groups.filter { it.items.isNotEmpty() }.forEachIndexed { gIndex, group ->
+            val header = TextView(ctx).apply {
+                text = group.header.uppercase()
+                textSize = 11.5f
+                letterSpacing = 0.08f
+                setTextColor(AppTheme.sectionLabel)
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(dp(6), if (gIndex == 0) dp(6) else dp(18), dp(6), dp(8))
+            }
+            container.addView(header)
+
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = AppTheme.card(ctx, 16)
+            }
+            group.items.forEachIndexed { i, item ->
+                if (i > 0) {
+                    val divider = View(ctx).apply { setBackgroundColor(AppTheme.divider) }
+                    card.addView(divider, LinearLayout.LayoutParams(-1, dp(1)).apply {
+                        setMargins(dp(50), 0, dp(14), 0)
+                    })
+                }
+                val row = buildRow(activity, item, dismiss)
+                card.addView(row, LinearLayout.LayoutParams(-1, -2))
+            }
+            container.addView(card, LinearLayout.LayoutParams(-1, -2))
+        }
+        return container
+    }
+
+    private fun buildRow(activity: Activity, item: Item, dismiss: (() -> Unit)?): View {
+        val ctx = activity
+        fun dp(n: Int) = AppTheme.dp(ctx, n)
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(52)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            isClickable = true
+            isFocusable = true
+        }
+        AppTheme.attachPressEffect(row)
+
+        val iconKind = when (item) {
+            is Item.Action -> item.icon
+            is Item.Toggle -> item.icon
+        }
+        val titleText = when (item) {
+            is Item.Action -> item.title
+            is Item.Toggle -> item.title
+        }
+        val subtitleText = when (item) {
+            is Item.Action -> item.subtitle
+            is Item.Toggle -> item.subtitle
+        }
+
+        val icon = LineIconView(ctx, iconKind, AppTheme.ink, sizeDp = 21, strokeDp = 1.65f)
+        row.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+            setMargins(0, 0, dp(14), 0)
+        })
+
+        val textCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val title = TextView(ctx).apply {
+            text = titleText
+            textSize = 15.5f
+            setTextColor(AppTheme.ink)
+            setSingleLine()
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        textCol.addView(title)
+        if (subtitleText.isNotBlank()) {
+            val sub = TextView(ctx).apply {
+                text = subtitleText
+                textSize = 12f
+                setTextColor(AppTheme.muted)
+                setPadding(0, dp(2), 0, 0)
+            }
+            textCol.addView(sub)
+        }
+        row.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f))
+
+        when (item) {
+            is Item.Action -> {
+                if (item.value.isNotBlank()) {
+                    val valueLabel = TextView(ctx).apply {
+                        text = item.value
+                        textSize = 13.5f
+                        setTextColor(AppTheme.muted)
+                        setPadding(dp(8), 0, dp(8), 0)
+                        setSingleLine()
+                    }
+                    row.addView(valueLabel)
+                }
+                row.addView(LineIconView(ctx, IconKind.CHEVRON, AppTheme.muted, sizeDp = 16, strokeDp = 1.8f),
+                    LinearLayout.LayoutParams(dp(16), dp(16)))
+                row.setOnClickListener {
+                    if (item.dismissOnClick) dismiss?.invoke()
+                    item.onClick()
+                }
+            }
+            is Item.Toggle -> {
+                val sw = GlassSwitch(ctx, item.initial)
+                row.addView(sw, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(8), 0, 0, 0) })
+                row.setOnClickListener {
+                    val next = !sw.isChecked
+                    sw.setChecked(next, animate = true)
+                    item.onChanged(next)
+                }
+            }
+        }
+        return row
+    }
+
+    /** Show grouped cards as a smooth slide-up modal sheet (used for Reader 3-dot menu). */
+    fun showSheet(activity: Activity, title: String, subtitle: String = "", groups: List<Group>) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        fun dp(n: Int) = AppTheme.dp(activity, n)
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val scrim = FrameLayout(activity).apply {
+            setBackgroundColor(AppTheme.scrim)
+            setOnClickListener { dialog.dismiss() }
+        }
+        val maxSheetHeight = (activity.resources.displayMetrics.heightPixels * 0.84f).toInt()
+        val sheet = object : LinearLayout(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val capped = MeasureSpec.makeMeasureSpec(maxSheetHeight, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, capped)
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppTheme.sheetBackground(activity)
+            isClickable = true
+            isFocusable = true
+        }
+        // Handle bar
+        val handle = View(activity).apply {
+            background = GradientDrawable().apply {
+                setColor(if (AppTheme.isGlass) Color.argb(95, 255, 255, 255) else Color.rgb(68, 68, 76))
+                cornerRadius = AppTheme.dpf(activity, 3f)
+            }
+        }
+        sheet.addView(handle, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setMargins(0, dp(10), 0, dp(6))
+        })
+
+        // Sheet title header
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(4), dp(16), dp(6))
+        }
+        val titleCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(TextView(activity).apply {
+            text = title
+            textSize = 17f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(AppTheme.ink)
+            setSingleLine()
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+        })
+        if (subtitle.isNotBlank()) {
+            titleCol.addView(TextView(activity).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(AppTheme.muted)
+                setSingleLine()
+            })
+        }
+        headerRow.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+        val closeBtn = TextView(activity).apply {
+            text = "Done"
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(AppTheme.ink)
+            background = AppTheme.pill(activity, active = false, radiusDp = 16)
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { dialog.dismiss() }
+        }
+        AppTheme.attachPressEffect(closeBtn)
+        headerRow.addView(closeBtn)
+        sheet.addView(headerRow)
+
+        val scroll = ScrollView(activity).apply { isVerticalScrollBarEnabled = false }
+        scroll.addView(buildGroupedList(activity, groups) { dialog.dismiss() })
+        sheet.addView(scroll, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
+        scrim.addView(sheet, FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        dialog.setContentView(scrim)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0f)
+        }
+        dialog.setOnShowListener {
+            sheet.translationY = 140f
+            sheet.alpha = 0f
+            sheet.animate().translationY(0f).alpha(1f)
+                .setDuration(230L).setInterpolator(DecelerateInterpolator()).start()
+        }
+        dialog.show()
+    }
+}

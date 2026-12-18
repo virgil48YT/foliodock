@@ -4,12 +4,13 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Bundle
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -22,11 +23,10 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.provider.OpenableColumns
 import android.provider.Settings
-import android.content.pm.PackageManager
 import android.text.Editable
 import android.text.SpannableString
-import android.text.TextWatcher
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.text.style.BackgroundColorSpan
 import android.view.Gravity
 import android.view.View
@@ -37,16 +37,16 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.text.DateFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 class MainActivity : Activity() {
-    private val ink = Color.rgb(245, 245, 245)
-    private val muted = Color.rgb(155, 155, 155)
-    private val paper = Color.BLACK
     private val worker = Executors.newSingleThreadExecutor()
     private val uiHandler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("library", MODE_PRIVATE) }
@@ -74,6 +74,9 @@ class MainActivity : Activity() {
     private lateinit var resultLabel: TextView
     private var textSizeSp = 17f
     private var token = 0
+
+    private enum class HomeTab { FILES, RECENT, SETTINGS }
+    private var activeTab = HomeTab.FILES
     private var libraryFilter = "All"
     private var librarySort = LibrarySort.RECENT
     private var librarySearch = ""
@@ -89,8 +92,10 @@ class MainActivity : Activity() {
     private data class LibraryEntry(val file: File, val name: String, val size: Long, val time: Long, val device: Boolean) {
         val pinKey: String get() = if (device) "pin_dev_${file.absolutePath.hashCode()}" else "pin_${file.name}"
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppTheme.mode = ThemeMode.fromId(prefs.getString("app_theme", ThemeMode.DEFAULT.id))
         nightPages = prefs.getBoolean("night_pages", false)
         keepScreenOn = prefs.getBoolean("keep_screen_on", false)
         renderMarkdown = prefs.getBoolean("render_markdown", true)
@@ -105,7 +110,7 @@ class MainActivity : Activity() {
                 if (!isDestroyed) {
                     deviceDocuments = saved
                     cachedCopies = copies
-                    if (saved.isNotEmpty()) scanStatus = "${saved.size} device documents indexed. Tap Scan to refresh."
+                    if (saved.isNotEmpty()) scanStatus = "${saved.size} device documents indexed · Tap Scan to refresh"
                     if (token == initialToken) showLibrary()
                 }
             }
@@ -115,11 +120,13 @@ class MainActivity : Activity() {
         else savedInstanceState?.getString("file")?.let { file ->
             val f = File(directory, file)
             if (f.isFile && f.canonicalFile.parentFile == directory.canonicalFile) {
-                val restoreTextOnly = savedInstanceState.getBoolean("textOnly", false)
-                val restoreSection = savedInstanceState.getInt("sectionIndex", 0)
-                val restoreRow = savedInstanceState.getInt("rowStart", 0)
-                val restoreQuery = savedInstanceState.getString("query", "") ?: ""
-                open(f, textOnly = restoreTextOnly, restoreSection = restoreSection, restoreRow = restoreRow, restoreQuery = restoreQuery)
+                open(
+                    f,
+                    textOnly = savedInstanceState.getBoolean("textOnly", false),
+                    restoreSection = savedInstanceState.getInt("sectionIndex", 0),
+                    restoreRow = savedInstanceState.getInt("rowStart", 0),
+                    restoreQuery = savedInstanceState.getString("query", "") ?: ""
+                )
             }
         }
         if (savedInstanceState == null && uri == null && !prefs.getBoolean("storage_explained", false)) {
@@ -128,6 +135,7 @@ class MainActivity : Activity() {
             }
         }
     }
+
     private fun loadImportedCopies(): List<LibraryEntry> =
         directory.listFiles()?.filter {
             it.isFile && !it.name.endsWith(".part") && !it.name.startsWith("scan-")
@@ -135,6 +143,7 @@ class MainActivity : Activity() {
             LibraryEntry(it, prefs.getString("name_${it.name}", it.name) ?: it.name,
                 it.length(), prefs.getLong("time_${it.name}", it.lastModified()), false)
         } ?: emptyList()
+
     private fun refreshCopiesAsync(onDone: (() -> Unit)? = null) {
         worker.execute {
             val copies = loadImportedCopies()
@@ -146,20 +155,27 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    private fun previewCacheBytes(): Long =
+        directory.listFiles()?.filter { it.isFile && it.name.startsWith("scan-") }?.sumOf { it.length() } ?: 0L
+
     private fun applyKeepScreenOn() {
         if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
+
     private fun isPinned(entry: LibraryEntry) = prefs.getBoolean(entry.pinKey, false)
     private fun togglePinned(entry: LibraryEntry) {
         val next = !isPinned(entry)
         prefs.edit().putBoolean(entry.pinKey, next).apply()
         toast(if (next) "Pinned to top." else "Unpinned.")
     }
+
     private fun savedPosition(file: File): Int = prefs.getInt("pos_${file.name}", 0).coerceAtLeast(0)
     private fun savePosition(file: File, page: Int) {
         if (page >= 0) prefs.edit().putInt("pos_${file.name}", page).apply()
     }
+
     private fun trimPreviewCache() {
         val maxBytes = 250L * 1024 * 1024
         val previews = directory.listFiles()?.filter { it.isFile && it.name.startsWith("scan-") }
@@ -172,7 +188,8 @@ class MainActivity : Activity() {
             if (oldest.delete()) total -= len
         }
     }
-    private fun clearPreviewCache() {
+
+    private fun clearPreviewCache(onDone: (() -> Unit)? = null) {
         worker.execute {
             var count = 0
             var bytes = 0L
@@ -188,16 +205,19 @@ class MainActivity : Activity() {
                 if (!isDestroyed) {
                     toast(if (count == 0) "Preview cache is already empty."
                         else "Cleared $count cached previews (${formatSize(bytes)}). Originals unchanged.")
+                    onDone?.invoke()
                 }
             }
         }
     }
+
     private fun toggleChrome() {
         chromeVisible = !chromeVisible
         readerHeaderView?.visibility = if (chromeVisible) View.VISIBLE else View.GONE
         pdf?.setChromeVisible(chromeVisible)
         office?.setChromeVisible(chromeVisible)
     }
+
     override fun onResume() {
         super.onResume()
         if (prefs.getBoolean("storage_pending", false)) {
@@ -206,11 +226,13 @@ class MainActivity : Activity() {
             else toast("Storage access was not granted. Open still lets you select individual files.")
         }
     }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == Intent.ACTION_VIEW) intent.data?.let { importDocument(it) }
     }
+
     override fun onSaveInstanceState(outState: Bundle) {
         currentFile?.let {
             outState.putString("file", it.name)
@@ -221,43 +243,68 @@ class MainActivity : Activity() {
         }
         super.onSaveInstanceState(outState)
     }
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-    private fun round(color: Int, radius: Int = 16) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
-    private fun outlined() = round(Color.BLACK, 10).apply { setStroke(dp(1), Color.rgb(38, 38, 43)) }
-    private fun label(value: String, size: Float = 16f, color: Int = ink, bold: Boolean = false) = TextView(this).apply {
-        text = value; textSize = size; setTextColor(color)
+
+    private fun dp(n: Int) = AppTheme.dp(this, n)
+    private fun label(value: String, size: Float = 16f, color: Int = AppTheme.ink, bold: Boolean = false) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
         if (bold) setTypeface(typeface, Typeface.BOLD)
         setLineSpacing(dp(3).toFloat(), 1f)
     }
-    private fun button(value: String, primary: Boolean = false, action: () -> Unit) = Button(this).apply {
-        text = value; isAllCaps = false; textSize = 14f
-        setTextColor(android.content.res.ColorStateList(
-            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-            intArrayOf(Color.rgb(80, 80, 80), if (primary) Color.BLACK else ink)
-        ))
-        background = if (primary) round(Color.WHITE, 12) else round(Color.BLACK, 12)
-        minHeight = dp(48); minimumHeight = dp(48)
-        minWidth = 0; minimumWidth = 0
-        setPadding(dp(8), 0, dp(8), 0)
-        setSingleLine()
+
+    private fun pillAction(
+        icon: IconKind?,
+        value: String,
+        primary: Boolean = false,
+        action: () -> Unit
+    ): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        background = AppTheme.pill(this@MainActivity, active = primary, radiusDp = 22)
+        setPadding(dp(12), 0, dp(14), 0)
+        minimumHeight = dp(38)
+        isClickable = true
+        isFocusable = true
+        val tint = if (primary) AppTheme.pillActiveInk else AppTheme.ink
+        if (icon != null) {
+            addView(LineIconView(this@MainActivity, icon, tint, sizeDp = 16, strokeDp = 1.8f),
+                LinearLayout.LayoutParams(dp(16), dp(16)).apply { setMargins(0, 0, dp(6), 0) })
+        }
+        addView(label(value, 13.5f, tint, bold = primary).apply { setSingleLine() })
+        AppTheme.attachPressEffect(this)
         setOnClickListener { action() }
     }
+
+    private fun iconButton(icon: IconKind, description: String, sizeDp: Int = 22, action: () -> Unit): FrameLayout = FrameLayout(this).apply {
+        contentDescription = description
+        isClickable = true
+        isFocusable = true
+        addView(LineIconView(this@MainActivity, icon, AppTheme.ink, sizeDp = sizeDp, strokeDp = 1.8f),
+            FrameLayout.LayoutParams(dp(sizeDp), dp(sizeDp), Gravity.CENTER))
+        AppTheme.attachPressEffect(this)
+        setOnClickListener { action() }
+    }
+
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     private fun LinearLayout.add(view: View, width: Int = LinearLayout.LayoutParams.MATCH_PARENT, height: Int = LinearLayout.LayoutParams.WRAP_CONTENT, margin: Int = 0) {
         addView(view, LinearLayout.LayoutParams(width, height).apply { setMargins(dp(margin), dp(margin), dp(margin), dp(margin)) })
     }
+
     private fun newScreen() {
         libraryVisible = false
         scanStatusView = null
         readerHeaderView = null
         pdf?.close(); pdf = null
         office?.close(); office = null
-        root = column().apply { setBackgroundColor(paper) }
+        root = column().apply { background = AppTheme.screenBackground() }
         setContentView(root)
+        window.statusBarColor = AppTheme.background
+        window.navigationBarColor = if (currentFile != null) Color.BLACK else AppTheme.bottomBarBg
         // Target 35 uses edge-to-edge. Keep all interactive content outside system bars.
         root.setOnApplyWindowInsetsListener { v, insets ->
-            val bars = if (android.os.Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.systemBars())
+            val bars = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.systemBars())
                 .let { intArrayOf(it.left, it.top, it.right, it.bottom) }
             else @Suppress("DEPRECATION") intArrayOf(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
             v.setPadding(bars[0], bars[1], bars[2], bars[3])
@@ -265,60 +312,215 @@ class MainActivity : Activity() {
         }
         root.requestApplyInsets()
     }
+
     private fun showLibrary() {
         token++
-        currentFile = null; document = null
+        currentFile = null
+        document = null
         newScreen()
         libraryVisible = true
-        val header = row().apply { setPadding(dp(16), dp(4), dp(4), dp(4)); setBackgroundColor(Color.BLACK) }
-        header.addView(label("FolioDock", 20f, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
-        header.add(button(if (scanRunning) "Stop" else "Scan") {
-            if (scanRunning) { cancelScan.set(true); toast("Stopping scan…") }
-            else if (hasStorageAccess()) scanDevice() else explainStorage()
-        }, dp(60), dp(48))
-        header.add(button("＋ Open", true) { pick() }, dp(88), dp(48))
-        header.add(button("⋮") { libraryOptions() }.apply { contentDescription = "Library options" }, dp(48), dp(48))
-        root.add(header, height = dp(56))
-        val scroll = ScrollView(this)
-        val content = column().apply { setPadding(dp(16), dp(8), dp(16), dp(20)) }
+
+        // Top Header (matches Photo 2)
+        val header = row().apply {
+            setPadding(dp(18), dp(8), dp(6), dp(8))
+            setBackgroundColor(AppTheme.headerBg)
+        }
+        header.addView(label("FolioDock", 22f, AppTheme.ink, true), LinearLayout.LayoutParams(0, -2, 1f))
+        if (activeTab != HomeTab.SETTINGS) {
+            val scanLabel = if (scanRunning) "Stop" else "Scan"
+            header.addView(pillAction(IconKind.SCAN, scanLabel, primary = false) {
+                if (scanRunning) { cancelScan.set(true); toast("Stopping scan…") }
+                else if (hasStorageAccess()) scanDevice() else explainStorage()
+            }, LinearLayout.LayoutParams(-2, dp(38)).apply { setMargins(0, 0, dp(8), 0) })
+            header.addView(pillAction(IconKind.PLUS, "Open", primary = true) { pick() },
+                LinearLayout.LayoutParams(-2, dp(38)).apply { setMargins(0, 0, dp(2), 0) })
+        }
+        header.addView(iconButton(IconKind.MORE, "Library options", sizeDp = 20) { libraryOptions() },
+            LinearLayout.LayoutParams(dp(42), dp(42)))
+        root.add(header, height = dp(58))
+
+        val bodyArea = FrameLayout(this)
+        root.addView(bodyArea, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        if (activeTab == HomeTab.SETTINGS) {
+            buildSettingsTab(bodyArea)
+        } else {
+            buildFilesTab(bodyArea, recentOnly = (activeTab == HomeTab.RECENT))
+        }
+
+        root.add(buildBottomNav(), height = dp(60))
+    }
+
+    private fun buildSettingsTab(parent: FrameLayout) {
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val wrapper = column()
+        wrapper.addView(label("Settings", 26f, AppTheme.ink, true).apply {
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        })
+        wrapper.addView(label("Customize appearance, storage, and reader defaults.", 13.5f, AppTheme.muted).apply {
+            setPadding(dp(20), 0, dp(20), dp(8))
+        })
+        val cacheSizeLabel = formatSize(previewCacheBytes())
+        val groups = listOf(
+            SettingsSheet.Group("Appearance", listOf(
+                SettingsSheet.Item.Action(
+                    IconKind.PALETTE, "App theme", value = AppTheme.mode.label,
+                    subtitle = AppTheme.mode.subtitle, dismissOnClick = false
+                ) { showThemePicker() },
+                SettingsSheet.Item.Toggle(
+                    IconKind.MOON, "Night page colors", initial = nightPages,
+                    subtitle = "Invert PDF and Office pages for dark reading"
+                ) { checked ->
+                    nightPages = checked
+                    prefs.edit().putBoolean("night_pages", checked).apply()
+                },
+                SettingsSheet.Item.Toggle(
+                    IconKind.BULB, "Keep screen on", initial = keepScreenOn,
+                    subtitle = "Prevent sleep while reading documents"
+                ) { checked ->
+                    keepScreenOn = checked
+                    prefs.edit().putBoolean("keep_screen_on", checked).apply()
+                    applyKeepScreenOn()
+                },
+                SettingsSheet.Item.Toggle(
+                    IconKind.MARKDOWN, "Render Markdown", initial = renderMarkdown,
+                    subtitle = "Display styled headings, lists, and code blocks"
+                ) { checked ->
+                    renderMarkdown = checked
+                    prefs.edit().putBoolean("render_markdown", checked).apply()
+                }
+            )),
+            SettingsSheet.Group("Library & Storage", listOf(
+                SettingsSheet.Item.Action(
+                    IconKind.SCAN, "Scan device storage",
+                    value = if (hasStorageAccess()) "Enabled" else "Off",
+                    subtitle = if (hasStorageAccess()) "Refresh the local document index" else "Grant storage access to discover files"
+                ) {
+                    if (hasStorageAccess()) { activeTab = HomeTab.FILES; scanDevice() }
+                    else explainStorage()
+                },
+                SettingsSheet.Item.Action(
+                    IconKind.CACHE, "Clear preview cache", value = cacheSizeLabel,
+                    subtitle = "Remove temporary scanned previews only"
+                ) {
+                    clearPreviewCache { if (libraryVisible && activeTab == HomeTab.SETTINGS) showLibrary() }
+                },
+                SettingsSheet.Item.Action(
+                    IconKind.TRASH, "Clear device index", value = "${deviceDocuments.size} items",
+                    subtitle = "Original files on storage stay untouched"
+                ) {
+                    if (scanRunning) { toast("Stop the scan before clearing the index."); return@Action }
+                    indexFile.delete()
+                    deviceDocuments = emptyList()
+                    scanStatus = "Device index cleared · Originals unchanged"
+                    toast("Device index cleared.")
+                    showLibrary()
+                }
+            )),
+            SettingsSheet.Group("About", listOf(
+                SettingsSheet.Item.Action(
+                    IconKind.INFO, "About FolioDock", value = "v${appVersionName()}"
+                ) { about() },
+                SettingsSheet.Item.Action(
+                    IconKind.SHIELD, "Privacy & security", value = "Offline"
+                ) {
+                    error("Privacy & security", "FolioDock declares zero network permissions, no analytics, no ads, and no cloud sync.\n\nOnly local storage permissions are used for scanning. LibreOffice runs offline with macros disabled and security set to Very High. Android backups are disabled.")
+                },
+                SettingsSheet.Item.Action(
+                    IconKind.LICENSE, "Open-source licenses"
+                ) { showLicenses() }
+            ))
+        )
+        wrapper.addView(SettingsSheet.buildGroupedList(this, groups))
+        scroll.addView(wrapper)
+        parent.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun showThemePicker() {
+        val modes = ThemeMode.values()
+        val currentIdx = modes.indexOf(AppTheme.mode).coerceAtLeast(0)
+        val dialog = AlertDialog.Builder(this).setTitle("App theme")
+            .setSingleChoiceItems(modes.map { "${it.label}\n${it.subtitle}" }.toTypedArray(), currentIdx) { d, idx ->
+                val selected = modes[idx]
+                AppTheme.mode = selected
+                prefs.edit().putString("app_theme", selected.id).apply()
+                d.dismiss()
+                if (libraryVisible) showLibrary()
+            }
+            .setNegativeButton("Close", null).create()
+        dialog.show()
+    }
+
+    private fun buildFilesTab(parent: FrameLayout, recentOnly: Boolean) {
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val content = column().apply { setPadding(dp(16), dp(4), dp(16), dp(18)) }
         scroll.addView(content)
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        parent.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+
+        // Pill Search Bar (matches Photo 2)
+        val searchBox = row().apply {
+            background = AppTheme.pill(this@MainActivity, active = false, radiusDp = 24)
+            setPadding(dp(16), 0, dp(8), 0)
+            minimumHeight = dp(46)
+        }
+        searchBox.addView(LineIconView(this, IconKind.SEARCH, AppTheme.muted, sizeDp = 19, strokeDp = 1.8f),
+            LinearLayout.LayoutParams(dp(20), dp(20)).apply { setMargins(0, 0, dp(10), 0) })
         val search = EditText(this).apply {
-            hint = "Search your documents"; textSize = 15f; setSingleLine(); contentDescription = "Search library"
-            setTextColor(ink); setHintTextColor(muted)
-            setPadding(dp(16), 0, dp(16), 0); background = round(Color.rgb(18, 18, 18), 14)
+            hint = if (recentOnly) "Search recent documents" else "Search your documents"
+            textSize = 15f
+            setSingleLine()
+            contentDescription = "Search library"
+            setTextColor(AppTheme.ink)
+            setHintTextColor(AppTheme.muted)
+            background = null
+            setPadding(0, 0, 0, 0)
             setText(librarySearch)
         }
-        content.add(search, height = dp(48))
+        searchBox.addView(search, LinearLayout.LayoutParams(0, dp(46), 1f))
+        searchBox.addView(iconButton(IconKind.FILTER, "Sort options", sizeDp = 19) { showSortPicker() },
+            LinearLayout.LayoutParams(dp(38), dp(38)))
+        content.add(searchBox, height = dp(46))
+
+        // Horizontal Pill Filter Chips with colored mini badges (matches Photo 2)
         val filterScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val filters = row().apply { setPadding(0, dp(10), 0, dp(10)) }
-        val chipButtons = mutableMapOf<String, Button>()
+        val filters = row().apply { setPadding(0, dp(12), 0, dp(12)) }
+        val chipButtons = mutableMapOf<String, Pair<LinearLayout, TextView>>()
+
         fun styleChips() {
-            chipButtons.forEach { (label, btn) ->
-                val selected = libraryFilter == label
-                btn.setTextColor(if (selected) Color.BLACK else ink)
-                btn.background = if (selected) round(Color.WHITE, 12) else outlined()
+            chipButtons.forEach { (labelName, pair) ->
+                val (chip, tv) = pair
+                val selected = libraryFilter == labelName
+                chip.background = AppTheme.pill(this, active = selected, radiusDp = 20)
+                tv.setTextColor(if (selected) AppTheme.pillActiveInk else AppTheme.ink)
+                tv.setTypeface(tv.typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
             }
         }
-        val titleRow = row()
-        titleRow.addView(label("Your documents", 21f, ink, true).apply { setPadding(dp(2), dp(4), 0, dp(4)) }, LinearLayout.LayoutParams(0, -2, 1f))
-        val sortButton = button("⇅ ${librarySort.label}") {
-            AlertDialog.Builder(this).setTitle("Sort documents")
-                .setSingleChoiceItems(LibrarySort.values().map { it.label }.toTypedArray(), librarySort.ordinal) { dialog, idx ->
-                    librarySort = LibrarySort.values()[idx]
-                    prefs.edit().putInt("library_sort", librarySort.ordinal).apply()
-                    dialog.dismiss()
-                    showLibrary()
-                }.setNegativeButton("Close", null).show()
-        }.apply { textSize = 12f; setPadding(dp(10), 0, dp(10), 0) }
-        titleRow.add(sortButton, -2, dp(40))
+
+        // Section Header Row + Sort Pill
+        val titleRow = row().apply { setPadding(dp(2), dp(4), 0, dp(6)) }
+        titleRow.addView(label(if (recentOnly) "Recent documents" else "Your documents", 21f, AppTheme.ink, true),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        titleRow.addView(pillAction(IconKind.SORT, librarySort.label.substringBefore(" "), primary = false) {
+            showSortPicker()
+        }, LinearLayout.LayoutParams(-2, dp(34)))
         content.add(titleRow)
-        val statusView = label(scanStatus, 12f, muted).apply { setPadding(dp(4), dp(4), dp(4), dp(8)) }
-        scanStatusView = statusView
-        content.add(statusView)
+
+        // Status Badge Pill
+        val statusBadge = label(scanStatus, 12f, AppTheme.muted).apply {
+            background = AppTheme.statusBadge(this@MainActivity)
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            setSingleLine()
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        scanStatusView = statusBadge
+        val badgeWrap = row().apply { setPadding(dp(2), 0, 0, dp(10)) }
+        badgeWrap.addView(statusBadge, LinearLayout.LayoutParams(-2, -2))
+        content.add(badgeWrap)
+
         val list = column()
         content.add(list)
         var displayed = 100
+
         fun refresh() {
             list.removeAllViews()
             val accessible = if (hasStorageAccess()) deviceDocuments else emptyList()
@@ -332,67 +534,95 @@ class MainActivity : Activity() {
                 LibrarySort.TYPE -> compareBy<LibraryEntry> { DocumentParser.extension(it.name) }
                     .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             }
-            val files = combined.sortedWith(compareByDescending<LibraryEntry> { isPinned(it) }.then(comparator))
+            val baseList = if (recentOnly) {
+                combined.sortedByDescending { it.time }.take(50)
+            } else {
+                combined.sortedWith(compareByDescending<LibraryEntry> { isPinned(it) }.then(comparator))
+            }
             val q = search.text.toString()
-            val filtered = files.filter { f ->
+            val filtered = baseList.filter { f ->
                 (q.isBlank() || f.name.contains(q, true)) && LibraryFilters.matches(libraryFilter, f.name)
             }
             if (filtered.isEmpty()) {
-                val empty = column().apply { background = outlined(); setPadding(dp(18), dp(22), dp(18), dp(22)) }
-                empty.add(label(if (files.isEmpty()) "No documents yet" else "No matching documents", 18f, ink, true))
-                empty.add(label("Tap Scan to find device documents, or Open to choose one.\nPrivate, offline, and saved on this device.", 14f, muted))
+                val empty = column().apply {
+                    background = AppTheme.card(this@MainActivity, 16)
+                    setPadding(dp(20), dp(24), dp(20), dp(24))
+                }
+                empty.add(label(if (baseList.isEmpty()) "No documents yet" else "No matching documents", 18f, AppTheme.ink, true))
+                empty.add(label("Tap Scan to find device documents, or + Open to choose one.\nPrivate, offline, and saved on this device.", 14f, AppTheme.muted))
                 list.add(empty, margin = 2)
             }
             filtered.take(displayed).forEach { f ->
                 val name = f.name
                 val pinned = isPinned(f)
-                val card = row().apply { background = outlined(); setPadding(dp(12), dp(10), dp(10), dp(10)); isClickable = true; isFocusable = true }
-                val ext = DocumentParser.extension(name).uppercase().ifBlank { "FILE" }
-                card.add(label(ext.take(5), 10f, Color.WHITE, true).apply {
-                    gravity = Gravity.CENTER; background = round(Color.rgb(24, 24, 24), 10)
-                    contentDescription = "$ext file"
-                }, dp(44), dp(48))
-                val info = column().apply { setPadding(dp(12), 0, dp(6), 0) }
+                val ext = DocumentParser.extension(name)
+                val card = row().apply {
+                    background = AppTheme.card(this@MainActivity, 16)
+                    setPadding(dp(12), dp(11), dp(12), dp(11))
+                    isClickable = true
+                    isFocusable = true
+                }
+                AppTheme.attachPressEffect(card)
+                card.addView(DocBadgeView(this, ext, sizeDp = 46, withTile = true),
+                    LinearLayout.LayoutParams(dp(46), dp(46)))
+                val info = column().apply { setPadding(dp(12), 0, dp(8), 0) }
                 val displayName = if (pinned) "★ $name" else name
-                info.add(label(displayName, 15f, ink, true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
-                info.add(label("${formatSize(f.size)}  ·  ${if (f.device) f.file.parentFile?.name ?: "Shared storage" else "Imported copy"}", 12f, muted)
-                    .apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+                info.add(label(displayName, 15f, AppTheme.ink, true).apply {
+                    setSingleLine(); ellipsize = TextUtils.TruncateAt.END
+                })
+                val where = if (f.device) f.file.parentFile?.name ?: "Shared storage" else "Imported copy"
+                val whenStr = formatRelativeDate(f.time)
+                info.add(label("${formatSize(f.size)}  ·  $where  ·  $whenStr", 12f, AppTheme.muted).apply {
+                    setSingleLine(); ellipsize = TextUtils.TruncateAt.END
+                })
                 card.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
-                card.add(label("›", 29f, muted), dp(22))
+                card.addView(LineIconView(this, IconKind.CHEVRON, AppTheme.muted, sizeDp = 16, strokeDp = 1.8f),
+                    LinearLayout.LayoutParams(dp(16), dp(16)))
                 card.setOnClickListener { if (f.device) openDeviceFile(f.file) else open(f.file) }
                 card.setOnLongClickListener {
-                    if (f.device) {
-                        val pinLabel = if (isPinned(f)) "Unpin" else "Pin to top"
-                        AlertDialog.Builder(this).setTitle(name)
-                            .setItems(arrayOf("Open", pinLabel, "File path")) { _, which ->
-                                when (which) {
-                                    0 -> openDeviceFile(f.file)
-                                    1 -> { togglePinned(f); refresh() }
-                                    2 -> error(name, f.file.path)
-                                }
-                            }.show()
-                    } else libraryMenu(f, ::refresh)
+                    if (f.device) showDeviceFileMenu(f, ::refresh)
+                    else libraryMenu(f, ::refresh)
                     true
                 }
-                list.add(card, margin = 3)
+                val lp = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(4)) }
+                list.addView(card, lp)
             }
-            if (filtered.size > displayed) list.add(button("Show more (${filtered.size - displayed} remaining)") {
-                displayed += 100; refresh()
-            })
+            if (filtered.size > displayed) {
+                val more = pillAction(null, "Show more (${filtered.size - displayed} remaining)", primary = false) {
+                    displayed += 100; refresh()
+                }
+                list.addView(more, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(0, dp(8), 0, dp(4)) })
+            }
         }
+
         LibraryFilters.labels.forEach { filter ->
-            val chip = button(filter, libraryFilter == filter) {
+            val selected = libraryFilter == filter
+            val chip = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = AppTheme.pill(this@MainActivity, active = selected, radiusDp = 20)
+                setPadding(dp(if (filter == "All") 18 else 10), 0, dp(16), 0)
+                minimumHeight = dp(36)
+                isClickable = true
+                isFocusable = true
+            }
+            if (filter != "All") {
+                chip.addView(DocBadgeView(this, filter, sizeDp = 22, withTile = false, compactLabel = true),
+                    LinearLayout.LayoutParams(dp(22), dp(22)).apply { setMargins(0, 0, dp(6), 0) })
+            }
+            val tv = label(filter, 13.5f, if (selected) AppTheme.pillActiveInk else AppTheme.ink, bold = selected).apply {
+                setSingleLine()
+            }
+            chip.addView(tv)
+            AppTheme.attachPressEffect(chip)
+            chip.setOnClickListener {
                 libraryFilter = filter
                 displayed = 100
                 styleChips()
                 refresh()
-            }.apply {
-                minWidth = dp(64)
-                setPadding(dp(16), 0, dp(16), 0)
-                if (libraryFilter != filter) background = outlined()
             }
-            chipButtons[filter] = chip
-            filters.addView(chip, LinearLayout.LayoutParams(-2, dp(48)).apply { setMargins(0, 0, dp(8), 0) })
+            chipButtons[filter] = chip to tv
+            filters.addView(chip, LinearLayout.LayoutParams(-2, dp(36)).apply { setMargins(0, 0, dp(8), 0) })
         }
         filterScroll.addView(filters)
         filterScroll.post {
@@ -400,6 +630,7 @@ class MainActivity : Activity() {
             if (index >= 0) filterScroll.scrollTo((filters.getChildAt(index).left - dp(8)).coerceAtLeast(0), 0)
         }
         content.addView(filterScroll, 1, LinearLayout.LayoutParams(-1, -2))
+
         search.addTextChangedListener(watcher {
             librarySearch = search.text.toString()
             displayed = 100
@@ -409,8 +640,56 @@ class MainActivity : Activity() {
             uiHandler.postDelayed(task, 150L)
         })
         refresh()
-        content.add(label("Long-press to pin, share, or view details. Imported copies can be removed.", 12f, muted), margin = 10)
     }
+
+    private fun showSortPicker() {
+        AlertDialog.Builder(this).setTitle("Sort documents")
+            .setSingleChoiceItems(LibrarySort.values().map { it.label }.toTypedArray(), librarySort.ordinal) { dialog, idx ->
+                librarySort = LibrarySort.values()[idx]
+                prefs.edit().putInt("library_sort", librarySort.ordinal).apply()
+                dialog.dismiss()
+                if (libraryVisible) showLibrary()
+            }.setNegativeButton("Close", null).show()
+    }
+
+    private fun buildBottomNav(): LinearLayout {
+        val bar = row().apply {
+            background = AppTheme.bottomBar(this@MainActivity)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        fun tab(icon: IconKind, title: String, selected: Boolean, onClick: () -> Unit): LinearLayout {
+            val tint = if (selected) AppTheme.accentBlue else AppTheme.muted
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = true
+                addView(LineIconView(this@MainActivity, icon, tint, sizeDp = 22, strokeDp = if (selected) 2.0f else 1.7f),
+                    LinearLayout.LayoutParams(dp(22), dp(22)))
+                addView(label(title, 11f, tint, bold = selected).apply {
+                    setPadding(0, dp(3), 0, 0)
+                })
+                AppTheme.attachPressEffect(this)
+                setOnClickListener { onClick() }
+            }
+        }
+        bar.addView(tab(IconKind.FOLDER, "Files", activeTab == HomeTab.FILES) {
+            activeTab = HomeTab.FILES; showLibrary()
+        }, LinearLayout.LayoutParams(0, -1, 1f))
+        bar.addView(tab(IconKind.SCAN, if (scanRunning) "Stop" else "Scan", false) {
+            if (scanRunning) { cancelScan.set(true); toast("Stopping scan…") }
+            else if (hasStorageAccess()) { activeTab = HomeTab.FILES; scanDevice() }
+            else explainStorage()
+        }, LinearLayout.LayoutParams(0, -1, 1f))
+        bar.addView(tab(IconKind.CLOCK, "Recent", activeTab == HomeTab.RECENT) {
+            activeTab = HomeTab.RECENT; showLibrary()
+        }, LinearLayout.LayoutParams(0, -1, 1f))
+        bar.addView(tab(IconKind.SETTINGS, "Settings", activeTab == HomeTab.SETTINGS) {
+            activeTab = HomeTab.SETTINGS; showLibrary()
+        }, LinearLayout.LayoutParams(0, -1, 1f))
+        return bar
+    }
+
     private fun hasStorageAccess(): Boolean = if (Build.VERSION.SDK_INT >= 30)
         Environment.isExternalStorageManager()
     else checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
@@ -422,6 +701,7 @@ class MainActivity : Activity() {
             .setPositiveButton("Allow storage") { _, _ -> requestStorage() }
             .setNegativeButton("Not now", null).show()
     }
+
     private fun requestStorage() {
         if (hasStorageAccess()) { scanDevice(); return }
         if (Build.VERSION.SDK_INT >= 30) {
@@ -437,6 +717,7 @@ class MainActivity : Activity() {
             }
         } else requestPermissions(arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE), 201)
     }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 201) {
@@ -444,6 +725,7 @@ class MainActivity : Activity() {
             else toast("Storage access denied. You can still use Open.")
         }
     }
+
     private fun storageRoots(): List<File> {
         val roots = mutableListOf(Environment.getExternalStorageDirectory())
         if (Build.VERSION.SDK_INT >= 30) {
@@ -455,12 +737,13 @@ class MainActivity : Activity() {
         }
         return roots.distinctBy { it.absolutePath }
     }
+
     private fun scanDevice() {
         if (scanRunning || !hasStorageAccess()) return
         val roots = storageRoots()
         scanRunning = true
         cancelScan.set(false)
-        scanStatus = "Scanning accessible storage… You can stop this at any time."
+        scanStatus = "Scanning accessible storage…"
         if (libraryVisible) showLibrary()
         worker.execute {
             try {
@@ -478,17 +761,18 @@ class MainActivity : Activity() {
                     if (!isDestroyed) {
                         scanRunning = false
                         if (!result.cancelled) deviceDocuments = result.documents
-                        scanStatus = if (result.cancelled) "Scan stopped. Previous index retained." else
+                        scanStatus = if (result.cancelled) "Scan stopped · Previous index retained" else
                             "${result.documents.size} documents · ${result.inspected} files checked" +
-                            (if (result.skippedDirectories > 0) " · ${result.skippedDirectories} folders unreadable" else "") +
-                            (if (result.limitReached) " · 50,000-document index limit reached" else "")
+                            (if (result.skippedDirectories > 0) " · ${result.skippedDirectories} skipped" else "") +
+                            (if (result.limitReached) " · 50k limit" else "")
                         if (libraryVisible) showLibrary()
                     }
                 }
             } catch (failure: Exception) {
                 runOnUiThread {
                     if (!isDestroyed) {
-                        scanRunning = false; scanStatus = "Scan failed. Tap Scan to retry."
+                        scanRunning = false
+                        scanStatus = "Scan failed · Tap Scan to retry"
                         if (libraryVisible) showLibrary()
                         error("Device scan", failure.message ?: "Could not read storage.")
                     }
@@ -496,28 +780,62 @@ class MainActivity : Activity() {
             }
         }
     }
+
     private fun libraryOptions() {
-        AlertDialog.Builder(this).setTitle("Library options")
-            .setItems(arrayOf("Storage access / scan", "Clear preview cache", "Clear device index", "About FolioDock")) { _, which ->
-                when (which) {
-                    0 -> explainStorage()
-                    1 -> clearPreviewCache()
-                    2 -> {
-                        if (scanRunning) { toast("Stop the scan before clearing the index."); return@setItems }
-                        indexFile.delete(); deviceDocuments = emptyList(); scanStatus = "Device index cleared. Originals are unchanged."
-                        showLibrary()
-                    }
-                    else -> about()
+        val groups = listOf(
+            SettingsSheet.Group("Appearance", listOf(
+                SettingsSheet.Item.Action(IconKind.PALETTE, "App theme", value = AppTheme.mode.label) {
+                    showThemePicker()
+                },
+                SettingsSheet.Item.Action(IconKind.SETTINGS, "All settings") {
+                    activeTab = HomeTab.SETTINGS
+                    showLibrary()
                 }
-            }.show()
+            )),
+            SettingsSheet.Group("Library & Storage", listOf(
+                SettingsSheet.Item.Action(IconKind.SCAN, if (scanRunning) "Stop scan" else "Scan device storage") {
+                    if (scanRunning) { cancelScan.set(true); toast("Stopping scan…") }
+                    else if (hasStorageAccess()) scanDevice() else explainStorage()
+                },
+                SettingsSheet.Item.Action(IconKind.CACHE, "Clear preview cache", value = formatSize(previewCacheBytes())) {
+                    clearPreviewCache()
+                },
+                SettingsSheet.Item.Action(IconKind.TRASH, "Clear device index") {
+                    if (scanRunning) { toast("Stop the scan before clearing the index."); return@Action }
+                    indexFile.delete(); deviceDocuments = emptyList(); scanStatus = "Device index cleared · Originals unchanged"
+                    showLibrary()
+                }
+            )),
+            SettingsSheet.Group("Info", listOf(
+                SettingsSheet.Item.Action(IconKind.INFO, "About FolioDock", value = "v${appVersionName()}") { about() },
+                SettingsSheet.Item.Action(IconKind.LICENSE, "Open-source licenses") { showLicenses() }
+            ))
+        )
+        SettingsSheet.showSheet(this, "FolioDock", "v${appVersionName()} · Offline Reader", groups)
     }
+
+    private fun showDeviceFileMenu(entry: LibraryEntry, onChanged: () -> Unit) {
+        val groups = listOf(
+            SettingsSheet.Group("Document", listOf(
+                SettingsSheet.Item.Action(IconKind.EXTERNAL, "Open") { openDeviceFile(entry.file) },
+                SettingsSheet.Item.Action(IconKind.STAR, if (isPinned(entry)) "Unpin" else "Pin to top") {
+                    togglePinned(entry); onChanged()
+                },
+                SettingsSheet.Item.Action(IconKind.INFO, "File path") {
+                    error(entry.name, entry.file.path)
+                }
+            ))
+        )
+        SettingsSheet.showSheet(this, entry.name, "${formatSize(entry.size)} · Device file", groups)
+    }
+
     private fun openDeviceFile(source: File) {
         if (!hasStorageAccess()) { explainStorage(); return }
         cancelScan.set(true)
         token++
         val expected = token
         newScreen()
-        root.add(label("Opening your document…", 22f, ink, true).apply { setPadding(dp(24), dp(40), dp(24), dp(20)) })
+        root.add(label("Opening your document…", 22f, AppTheme.ink, true).apply { setPadding(dp(24), dp(40), dp(24), dp(20)) })
         root.add(ProgressBar(this))
         worker.execute {
             var partial: File? = null
@@ -554,6 +872,7 @@ class MainActivity : Activity() {
             }
         }
     }
+
     private fun pick() {
         @Suppress("DEPRECATION")
         startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -561,17 +880,19 @@ class MainActivity : Activity() {
             type = "*/*"
         }, 100)
     }
+
     @Deprecated("Uses platform activity result for zero runtime dependencies")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 100 && resultCode == RESULT_OK) data?.data?.let { importDocument(it) }
     }
+
     private fun importDocument(uri: Uri) {
         if (uri.scheme != "content") { toast("Choose a document through Android’s document picker."); return }
         token++
         val expected = token
         newScreen()
-        root.add(label("Opening your document…", 22f, ink, true).apply { setPadding(dp(24), dp(40), dp(24), dp(20)) })
+        root.add(label("Opening your document…", 22f, AppTheme.ink, true).apply { setPadding(dp(24), dp(40), dp(24), dp(20)) })
         root.add(ProgressBar(this))
         worker.execute {
             var partial: File? = null
@@ -619,6 +940,7 @@ class MainActivity : Activity() {
             }
         }
     }
+
     private fun open(
         file: File,
         textOnly: Boolean = false,
@@ -678,9 +1000,9 @@ class MainActivity : Activity() {
             return
         }
         if (DocumentParser.extension(currentName) !in DocumentParser.supported) {
-            root.add(label("This format needs a dedicated app.", 23f, ink, true).apply { setPadding(dp(24), dp(34), dp(24), dp(16)) })
-            root.add(label("This file has no text preview, or requires an unsupported importer. Encrypted or damaged documents may need another app. Your original file is unchanged.", 16f, muted).apply { setPadding(dp(24), 0, dp(24), dp(24)) })
-            root.add(button("Open externally") { external(file) }, margin = 20)
+            root.add(label("This format needs a dedicated app.", 23f, AppTheme.ink, true).apply { setPadding(dp(24), dp(34), dp(24), dp(16)) })
+            root.add(label("This file has no text preview, or requires an unsupported importer. Encrypted or damaged documents may need another app. Your original file is unchanged.", 16f, AppTheme.muted).apply { setPadding(dp(24), 0, dp(24), dp(24)) })
+            root.add(pillAction(IconKind.EXTERNAL, "Open externally", primary = true) { external(file) }, height = dp(48), margin = 20)
             return
         }
         val loading = ProgressBar(this)
@@ -698,98 +1020,125 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     if (!isDestroyed && expected == token) {
                         root.removeView(loading)
-                        root.add(label("Preview unavailable", 23f, ink, true).apply { setPadding(dp(24), dp(32), dp(24), dp(8)) })
-                        root.add(label(e.message ?: "This file may be encrypted, damaged, or unsupported.", 16f, muted).apply { setPadding(dp(24), dp(8), dp(24), dp(20)) })
-                        root.add(button("Open externally") { external(file) }, margin = 20)
+                        root.add(label("Preview unavailable", 23f, AppTheme.ink, true).apply { setPadding(dp(24), dp(32), dp(24), dp(8)) })
+                        root.add(label(e.message ?: "This file may be encrypted, damaged, or unsupported.", 16f, AppTheme.muted).apply { setPadding(dp(24), dp(8), dp(24), dp(20)) })
+                        root.add(pillAction(IconKind.EXTERNAL, "Open externally", primary = true) { external(file) }, height = dp(48), margin = 20)
                     }
                 }
             }
         }
     }
+
     private fun readerHeader() {
-        val header = row().apply { setBackgroundColor(Color.BLACK); setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        val header = row().apply {
+            setBackgroundColor(AppTheme.headerBg)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
         readerHeaderView = header
-        header.add(button("‹") { showLibrary() }.apply { textSize = 30f; contentDescription = "Back to library" }, dp(48), dp(48))
-        header.addView(label(currentName, 15f, ink, true).apply {
+        header.addView(iconButton(IconKind.BACK, "Back to library", sizeDp = 22) { showLibrary() },
+            LinearLayout.LayoutParams(dp(44), dp(44)))
+        header.addView(label(currentName, 15.5f, AppTheme.ink, true).apply {
             setSingleLine(); ellipsize = TextUtils.TruncateAt.MIDDLE; setPadding(dp(4), 0, dp(4), 0)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        header.add(button("⌕") { showFindDialog() }.apply { textSize = 26f; contentDescription = "Find in document" }, dp(48), dp(48))
-        header.add(button("⋮") { readerMenu() }.apply { textSize = 23f; contentDescription = "Reader options" }, dp(48), dp(48))
+        header.addView(iconButton(IconKind.SEARCH, "Find in document", sizeDp = 20) { showFindDialog() },
+            LinearLayout.LayoutParams(dp(44), dp(44)))
+        header.addView(iconButton(IconKind.MORE, "Reader options", sizeDp = 20) { readerMenu() },
+            LinearLayout.LayoutParams(dp(44), dp(44)))
         root.add(header, height = dp(56))
     }
+
+    /** Photo 1 grouped-card Reader 3-dot sheet. */
     private fun readerMenu() {
         val file = currentFile ?: return
-        val items = mutableListOf<Pair<String, () -> Unit>>()
+        val displayItems = mutableListOf<SettingsSheet.Item>()
         if (office != null || pdf != null) {
-            items += (if (nightPages) "Original page colors" else "Night page colors") to {
-                nightPages = !nightPages
-                prefs.edit().putBoolean("night_pages", nightPages).apply()
-                office?.setNightMode(nightPages)
-                pdf?.setNightMode(nightPages)
+            displayItems += SettingsSheet.Item.Toggle(
+                IconKind.MOON, "Night page colors", initial = nightPages
+            ) { checked ->
+                nightPages = checked
+                prefs.edit().putBoolean("night_pages", checked).apply()
+                office?.setNightMode(checked)
+                pdf?.setNightMode(checked)
             }
         }
         if (office != null) {
-            items += "Go to page / slide / sheet" to { office?.showPageChooser(); Unit }
-            items += "Previous page / part" to { office?.previousPage(); Unit }
-            items += "Next page / part" to { office?.nextPage(); Unit }
-            items += "Fit page width" to { office?.fitWidth(); Unit }
-            items += "Zoom in" to { office?.zoomIn(); Unit }
-            items += "Zoom out" to { office?.zoomOut(); Unit }
-            if (DocumentParser.extension(currentName) in DocumentParser.supported)
-                items += "Text preview / search" to { open(file, textOnly = true) }
-        } else if (document != null && OfficeFormats.supports(currentName)) {
-            items += "Full layout" to { open(file) }
+            displayItems += SettingsSheet.Item.Action(IconKind.FIT_WIDTH, "Fit page width") { office?.fitWidth() }
+        } else if (pdf != null) {
+            displayItems += SettingsSheet.Item.Action(IconKind.FIT_WIDTH, "Reset zoom") { pdf?.resetZoom() }
         }
-        if (pdf != null) {
-            items += "Go to page" to { pdf?.showPageChooser(); Unit }
-            items += "Previous page" to { pdf?.previousPage(); Unit }
-            items += "Next page" to { pdf?.nextPage(); Unit }
-            items += "Reset zoom" to { pdf?.resetZoom(); Unit }
-            items += "Print PDF" to { printPdf(file, currentName) }
+        displayItems += SettingsSheet.Item.Toggle(
+            IconKind.BULB, "Keep screen on", initial = keepScreenOn
+        ) { checked ->
+            keepScreenOn = checked
+            prefs.edit().putBoolean("keep_screen_on", checked).apply()
+            applyKeepScreenOn()
+        }
+        if (office != null) {
+            displayItems += SettingsSheet.Item.Action(IconKind.ZOOM_IN, "Zoom in") { office?.zoomIn() }
+            displayItems += SettingsSheet.Item.Action(IconKind.ZOOM_OUT, "Zoom out") { office?.zoomOut() }
         }
         if (DocumentParser.extension(currentName) == "md" && document != null) {
-            items += (if (renderMarkdown) "Raw Markdown source" else "Rendered Markdown") to {
-                renderMarkdown = !renderMarkdown
-                prefs.edit().putBoolean("render_markdown", renderMarkdown).apply()
+            displayItems += SettingsSheet.Item.Toggle(
+                IconKind.MARKDOWN, "Render Markdown", initial = renderMarkdown
+            ) { checked ->
+                renderMarkdown = checked
+                prefs.edit().putBoolean("render_markdown", checked).apply()
                 renderSection()
             }
         }
-        items += (if (keepScreenOn) "Allow screen sleep" else "Keep screen on") to {
-            keepScreenOn = !keepScreenOn
-            prefs.edit().putBoolean("keep_screen_on", keepScreenOn).apply()
-            applyKeepScreenOn()
-            toast(if (keepScreenOn) "Screen will stay on." else "Default screen sleep restored.")
-        }
-        val sections = document?.sections.orEmpty()
-        if (sections.size > 1) {
-            items += "Go to section · ${sectionIndex + 1} / ${sections.size}" to {
-                AlertDialog.Builder(this).setTitle("Go to section")
-                    .setItems(sections.map { it.title }.toTypedArray()) { _, index ->
-                        sectionIndex = index; rowStart = 0; renderSection()
-                    }.show()
-                Unit
-            }
-            if (sectionIndex > 0) items += "Previous section" to { sectionIndex--; rowStart = 0; renderSection() }
-            if (sectionIndex < sections.lastIndex) items += "Next section" to { sectionIndex++; rowStart = 0; renderSection() }
-        }
         if (document != null) {
-            items += "Text size" to {
+            displayItems += SettingsSheet.Item.Action(IconKind.PALETTE, "Text size", value = "${textSizeSp.toInt()} pt") {
                 val sizes = arrayOf("Small · 14", "Default · 17", "Large · 20", "Extra large · 24")
                 val values = floatArrayOf(14f, 17f, 20f, 24f)
                 AlertDialog.Builder(this).setTitle("Text size").setSingleChoiceItems(sizes, values.indexOfFirst { it == textSizeSp }) { dialog, index ->
                     textSizeSp = values[index]; renderSection(); dialog.dismiss()
                 }.setNegativeButton("Close", null).show()
-                Unit
             }
         }
-        items += "Preview details" to {
-            error("Preview details", when {
-                office != null -> "Full layout is rendered offline by LibreOffice 26.2.6.3, including page geometry, styles, images, tables, and slide/sheet layouts. Pinch to zoom and drag to pan. Fonts and advanced features can differ from Microsoft Office. This is a read-only viewer; macros are not enabled. Use Text preview for searchable extracted text."
-                document != null -> document!!.notice
-                else -> "PDF pages retain their original colors. PDF text search and text selection are not available in this viewer."
-            })
+
+        val navItems = mutableListOf<SettingsSheet.Item>()
+        if (office != null) {
+            val cur = office?.currentPage ?: 1
+            navItems += SettingsSheet.Item.Action(IconKind.GO_TO, "Go to page / slide / sheet", value = "Page $cur") {
+                office?.showPageChooser()
+            }
+            navItems += SettingsSheet.Item.Action(IconKind.PREV, "Previous page / part") { office?.previousPage() }
+            navItems += SettingsSheet.Item.Action(IconKind.NEXT, "Next page / part") { office?.nextPage() }
+        } else if (pdf != null) {
+            val cur = (pdf?.currentPageIndex ?: 0) + 1
+            val tot = pdf?.pageCount ?: 1
+            navItems += SettingsSheet.Item.Action(IconKind.GO_TO, "Go to page", value = "$cur / $tot") {
+                pdf?.showPageChooser()
+            }
+            navItems += SettingsSheet.Item.Action(IconKind.PREV, "Previous page") { pdf?.previousPage() }
+            navItems += SettingsSheet.Item.Action(IconKind.NEXT, "Next page") { pdf?.nextPage() }
+        } else {
+            val sections = document?.sections.orEmpty()
+            if (sections.size > 1) {
+                navItems += SettingsSheet.Item.Action(IconKind.GO_TO, "Go to section", value = "${sectionIndex + 1} / ${sections.size}") {
+                    AlertDialog.Builder(this).setTitle("Go to section")
+                        .setItems(sections.map { it.title }.toTypedArray()) { _, index ->
+                            sectionIndex = index; rowStart = 0; renderSection()
+                        }.show()
+                }
+                if (sectionIndex > 0) navItems += SettingsSheet.Item.Action(IconKind.PREV, "Previous section") {
+                    sectionIndex--; rowStart = 0; renderSection()
+                }
+                if (sectionIndex < sections.lastIndex) navItems += SettingsSheet.Item.Action(IconKind.NEXT, "Next section") {
+                    sectionIndex++; rowStart = 0; renderSection()
+                }
+            }
         }
-        items += "Document info" to {
+
+        val toolItems = mutableListOf<SettingsSheet.Item>()
+        if (office != null && DocumentParser.extension(currentName) in DocumentParser.supported) {
+            toolItems += SettingsSheet.Item.Action(IconKind.TEXT_PREVIEW, "Text preview / search") {
+                open(file, textOnly = true)
+            }
+        } else if (document != null && OfficeFormats.supports(currentName)) {
+            toolItems += SettingsSheet.Item.Action(IconKind.FIT_WIDTH, "Full layout") { open(file) }
+        }
+        toolItems += SettingsSheet.Item.Action(IconKind.INFO, "Document info") {
             val modified = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(file.lastModified()))
             val pagesText = when {
                 pdf != null -> "\nPages: ${pdf?.pageCount ?: 0}"
@@ -799,10 +1148,37 @@ class MainActivity : Activity() {
             }
             error("Document info", "Name: $currentName\nSize: ${formatSize(file.length())}\nModified: $modified$pagesText\nFormat: ${DocumentParser.extension(currentName).uppercase()}")
         }
-        items += "Share original" to { share(file) }
-        items += "Open externally" to { external(file) }
-        AlertDialog.Builder(this).setItems(items.map { it.first }.toTypedArray()) { _, index -> items[index].second() }.show()
+        toolItems += SettingsSheet.Item.Action(IconKind.DETAILS, "Preview details") {
+            error("Preview details", when {
+                office != null -> "Full layout is rendered offline by LibreOffice 26.2.6.3, including page geometry, styles, images, tables, and slide/sheet layouts. Pinch to zoom, drag to pan, and swipe between pages/slides. Read-only; macros are disabled."
+                document != null -> document!!.notice
+                else -> "PDF pages are rendered lazily with pinch-to-zoom (up to 5×), double-tap zoom, and page navigation. PDF text search and selection are not available in this viewer."
+            })
+        }
+
+        val actionItems = mutableListOf<SettingsSheet.Item>()
+        if (pdf != null) {
+            actionItems += SettingsSheet.Item.Action(IconKind.PRINT, "Print PDF") { printPdf(file, currentName) }
+        }
+        actionItems += SettingsSheet.Item.Action(IconKind.SHARE, "Share original") { share(file) }
+        actionItems += SettingsSheet.Item.Action(IconKind.EXTERNAL, "Open externally") { external(file) }
+
+        val subtitle = when {
+            pdf != null -> "Page ${(pdf?.currentPageIndex ?: 0) + 1} of ${pdf?.pageCount ?: 1} · ${formatSize(file.length())}"
+            office != null -> "${office?.status ?: ""} · ${formatSize(file.length())}"
+            else -> formatSize(file.length())
+        }
+        SettingsSheet.showSheet(
+            this, currentName, subtitle,
+            listOf(
+                SettingsSheet.Group("View & Display", displayItems),
+                SettingsSheet.Group("Navigation", navItems),
+                SettingsSheet.Group("Tools & Search", toolItems),
+                SettingsSheet.Group("Actions", actionItems)
+            )
+        )
     }
+
     private fun showFindDialog() {
         if (office != null) {
             val file = currentFile ?: return
@@ -818,10 +1194,10 @@ class MainActivity : Activity() {
         val panel = column().apply { setPadding(dp(20), dp(8), dp(20), dp(8)) }
         val input = EditText(this).apply {
             hint = "Find text"; setSingleLine(); setText(query); textSize = 16f
-            setTextColor(ink); setHintTextColor(muted); contentDescription = "Find text in document"
+            setTextColor(AppTheme.ink); setHintTextColor(AppTheme.muted); contentDescription = "Find text in document"
         }
         panel.add(input, height = dp(48))
-        resultLabel = label("", 12f, muted)
+        resultLabel = label("", 12f, AppTheme.muted)
         panel.add(resultLabel)
         val dialog = AlertDialog.Builder(this).setTitle("Find in document").setView(panel)
             .setNegativeButton("Close", null).setNeutralButton("Clear", null).setPositiveButton("Find next", null).create()
@@ -832,13 +1208,15 @@ class MainActivity : Activity() {
         input.setOnEditorActionListener { _, _, _ -> performSearch(input.text.toString()); true }
         dialog.show()
     }
+
     private fun createReader() {
         if (document == null) return
-        resultLabel = label("", 12f, muted)
+        resultLabel = label("", 12f, AppTheme.muted)
         body = column()
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         renderSection()
     }
+
     private fun renderSection() {
         if (!::body.isInitialized) return
         body.removeAllViews()
@@ -864,9 +1242,15 @@ class MainActivity : Activity() {
                 table.add(line)
             }
             val pages = row().apply { setPadding(dp(8), 0, dp(8), 0) }
-            pages.add(button("‹") { rowStart = (rowStart - 40).coerceAtLeast(0); renderSection() }.apply { isEnabled = rowStart > 0; contentDescription = "Earlier rows" }, dp(48), dp(48))
-            pages.addView(label("${rowStart + 1}–${min(rowStart + 40, section.rows.size)} / ${section.rows.size}", 12f).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, -2, 1f))
-            pages.add(button("›") { rowStart += 40; renderSection() }.apply { isEnabled = rowStart + 40 < section.rows.size; contentDescription = "More rows" }, dp(48), dp(48))
+            pages.addView(iconButton(IconKind.BACK, "Earlier rows", sizeDp = 20) {
+                rowStart = (rowStart - 40).coerceAtLeast(0); renderSection()
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            pages.addView(label("${rowStart + 1}–${min(rowStart + 40, section.rows.size)} / ${section.rows.size}", 12f, AppTheme.muted).apply {
+                gravity = Gravity.CENTER
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            pages.addView(iconButton(IconKind.CHEVRON, "More rows", sizeDp = 20) {
+                if (rowStart + 40 < section.rows.size) { rowStart += 40; renderSection() }
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
             if (section.rows.size > 40) body.add(pages, height = dp(48))
         } else {
             val useMarkdown = DocumentParser.extension(currentName) == "md" && renderMarkdown && query.isBlank()
@@ -876,23 +1260,29 @@ class MainActivity : Activity() {
                 setTextIsSelectable(true)
                 setPadding(dp(18), dp(16), dp(18), dp(28))
                 setLineSpacing(dp(4).toFloat(), 1.08f)
-                setBackgroundColor(Color.BLACK)
+                setBackgroundColor(Color.TRANSPARENT)
             }
             scroll.addView(text)
         }
     }
+
     private fun cell(value: String, shaded: Boolean) = label("", 14f).apply {
         text = highlighted(value.take(10_000))
         setTextIsSelectable(true)
         setPadding(dp(10), dp(12), dp(10), dp(12))
-        background = round(Color.BLACK, 0).apply { setStroke(dp(1), if (shaded) Color.rgb(48, 48, 56) else Color.rgb(28, 28, 32)) }
+        background = GradientDrawable().apply {
+            setColor(if (shaded) AppTheme.cardFill else Color.TRANSPARENT)
+            setStroke(dp(1), AppTheme.divider)
+        }
         minHeight = dp(46)
     }
+
     private fun columnLabel(index: Int): String {
         var n = index + 1; var s = ""
         while (n > 0) { n--; s = ('A' + n % 26) + s; n /= 26 }
         return s
     }
+
     private fun highlighted(text: String): CharSequence {
         if (query.isBlank()) return text
         return SpannableString(text).apply {
@@ -906,6 +1296,7 @@ class MainActivity : Activity() {
             }
         }
     }
+
     private fun performSearch(value: String) {
         query = value.trim().take(200)
         if (query.isBlank()) { matches = emptyList(); searchResult = -1; searchKey = ""; resultLabel.text = ""; renderSection(); return }
@@ -927,11 +1318,13 @@ class MainActivity : Activity() {
         resultLabel.text = "Matching section / row ${searchResult + 1} of ${matches.size} · tap Find for next"
         renderSection()
     }
+
     private fun watcher(action: () -> Unit) = object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { action() }
         override fun afterTextChanged(s: Editable?) {}
     }
+
     private fun sharingUri(file: File) = Uri.Builder().scheme("content").authority("$packageName.documents").appendPath(file.name).build()
     private fun share(file: File) {
         val uri = sharingUri(file)
@@ -943,6 +1336,7 @@ class MainActivity : Activity() {
         }
         try { startActivity(Intent.createChooser(send, "Share original document")) } catch (_: Exception) { toast("No sharing app is available.") }
     }
+
     private fun external(file: File) {
         val uri = sharingUri(file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -950,7 +1344,6 @@ class MainActivity : Activity() {
             clipData = ClipData.newRawUri("Document", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        // Exclude FolioDock to avoid a chooser loop when another app is requested.
         val options = packageManager.queryIntentActivities(intent, 0).filter { it.activityInfo.packageName != packageName }
         if (options.isEmpty()) { toast("Install an app that supports this file format to open it externally."); return }
         AlertDialog.Builder(this).setTitle("Open original with")
@@ -960,6 +1353,7 @@ class MainActivity : Activity() {
                 catch (_: Exception) { toast("That app could not open the document.") }
             }.show()
     }
+
     private fun printPdf(file: File, jobName: String) {
         val manager = getSystemService(PrintManager::class.java) ?: return toast("Printing is unavailable on this device.")
         val adapter = object : PrintDocumentAdapter() {
@@ -995,35 +1389,44 @@ class MainActivity : Activity() {
         }
         try { manager.print(jobName, adapter, null) } catch (_: Exception) { toast("Could not start print job.") }
     }
+
     private fun libraryMenu(entry: LibraryEntry, onChanged: () -> Unit) {
         val file = entry.file
-        val name = entry.name
-        val pinLabel = if (isPinned(entry)) "Unpin" else "Pin to top"
-        AlertDialog.Builder(this).setTitle(name).setItems(arrayOf("Open", pinLabel, "Share original", "Remove local copy")) { _, which ->
-            when (which) {
-                0 -> open(file)
-                1 -> { togglePinned(entry); onChanged() }
-                2 -> share(file)
-                3 -> AlertDialog.Builder(this).setTitle("Remove local copy?")
-                    .setMessage("Only FolioDock’s copy is removed. The source document is not changed.")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
-                        if (file.delete()) {
-                            prefs.edit().remove("name_${file.name}").remove("time_${file.name}").remove("pos_${file.name}").remove(entry.pinKey).apply()
-                            refreshCopiesAsync { onChanged() }
-                        } else toast("Could not remove this copy.")
-                    }.show()
-            }
-        }.show()
+        val groups = listOf(
+            SettingsSheet.Group("Document", listOf(
+                SettingsSheet.Item.Action(IconKind.EXTERNAL, "Open") { open(file) },
+                SettingsSheet.Item.Action(IconKind.STAR, if (isPinned(entry)) "Unpin" else "Pin to top") {
+                    togglePinned(entry); onChanged()
+                },
+                SettingsSheet.Item.Action(IconKind.SHARE, "Share original") { share(file) }
+            )),
+            SettingsSheet.Group("Manage", listOf(
+                SettingsSheet.Item.Action(IconKind.TRASH, "Remove local copy", subtitle = "Original file is not changed") {
+                    AlertDialog.Builder(this).setTitle("Remove local copy?")
+                        .setMessage("Only FolioDock’s copy is removed. The source document is not changed.")
+                        .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
+                            if (file.delete()) {
+                                prefs.edit().remove("name_${file.name}").remove("time_${file.name}").remove("pos_${file.name}").remove(entry.pinKey).apply()
+                                refreshCopiesAsync { onChanged() }
+                            } else toast("Could not remove this copy.")
+                        }.show()
+                }
+            ))
+        )
+        SettingsSheet.showSheet(this, entry.name, "${formatSize(entry.size)} · Imported copy", groups)
     }
+
     private fun appVersionName(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "3.0"
-    } catch (_: Exception) { "3.0" }
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "4.0"
+    } catch (_: Exception) { "4.0" }
+
     private fun about() {
         AlertDialog.Builder(this).setTitle("FolioDock · ${appVersionName()}")
-            .setMessage("An offline document reader with AMOLED-black chrome and a compact toolbar.\n\nOffice layout: LibreOffice 26.2.6.3 renders DOC / DOCX, XLS / XLSX, PPT / PPTX, OpenDocument, RTF, and related template formats, including formatting and images. Fonts, advanced charts, and complex documents may differ from Microsoft Office. Read-only; macros are disabled.\n\nPDF: native page rendering. Text / Markdown / CSV / TSV: searchable text and table previews. Optional text preview is available for modern Office files.\n\nNo network permission, tracking, ads, or cloud upload. Android backups are disabled. Imported copies stay on this device; originals remain unchanged.\n\nLibreOffice is MPL-2.0 licensed software. Corresponding engine source, notices, and original build provenance are documented in the repository's THIRD_PARTY_NOTICES.md. FolioDock is not affiliated with The Document Foundation.\n\nLimits: 80 MB import. Only 64-bit ARM and x86 Android devices are supported. Password-protected files require an external app.")
+            .setMessage("An offline document reader with Default and Liquid Glass themes.\n\nOffice layout: LibreOffice 26.2.6.3 renders DOC / DOCX, XLS / XLSX, PPT / PPTX, OpenDocument, RTF, and related formats, including formatting and images. Read-only; macros are disabled.\n\nPDF: native multi-page rendering with pinch-to-zoom, double-tap zoom, page navigation, and printing.\n\nText / Markdown / CSV / TSV: searchable text, rendered Markdown, and table previews.\n\nNo network permission, tracking, ads, or cloud upload. Android backups are disabled. Originals remain unchanged.\n\nLimits: 80 MB import. 64-bit ARM and x86_64 Android 8.0+.")
             .setNeutralButton("Licenses") { _, _ -> showLicenses() }
             .setPositiveButton("Close", null).show()
     }
+
     private fun showLicenses() {
         val choices = arrayOf("Notices and corresponding source", "Mozilla Public License 2.0", "GNU Lesser GPL", "GNU GPL", "Component licenses")
         val files = arrayOf("NOTICE.txt", "LibreOffice-COPYING.MPL", "LibreOffice-COPYING.LGPL", "LibreOffice-COPYING", "LibreOffice-components.xml")
@@ -1038,11 +1441,35 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this).setTitle(choices[index]).setView(scroll).setPositiveButton("Close", null).show()
         }.setNegativeButton("Close", null).show()
     }
-    private fun formatSize(bytes: Long) = if (bytes < 1024 * 1024) "${(bytes / 1024).coerceAtLeast(1)} KB" else String.format(java.util.Locale.ROOT, "%.1f MB", bytes / 1048576.0)
+
+    private fun formatSize(bytes: Long) = if (bytes < 1024 * 1024) "${(bytes / 1024).coerceAtLeast(1)} KB" else String.format(Locale.ROOT, "%.1f MB", bytes / 1048576.0)
+
+    private fun formatRelativeDate(millis: Long): String {
+        if (millis <= 0L) return ""
+        val now = Calendar.getInstance()
+        val then = Calendar.getInstance().apply { timeInMillis = millis }
+        val sameYear = now.get(Calendar.YEAR) == then.get(Calendar.YEAR)
+        val dayDiff = now.get(Calendar.DAY_OF_YEAR) - then.get(Calendar.DAY_OF_YEAR)
+        return when {
+            sameYear && dayDiff == 0 -> "Today, ${SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(millis))}"
+            sameYear && dayDiff == 1 -> "Yesterday"
+            sameYear -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(millis))
+            else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(millis))
+        }
+    }
+
     private fun error(title: String, message: String) { if (!isFinishing) AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show() }
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
     @Deprecated("Platform back callback keeps support for Android 8+")
-    override fun onBackPressed() { if (currentFile != null) showLibrary() else super.onBackPressed() }
+    override fun onBackPressed() {
+        when {
+            currentFile != null -> showLibrary()
+            activeTab != HomeTab.FILES -> { activeTab = HomeTab.FILES; showLibrary() }
+            else -> super.onBackPressed()
+        }
+    }
+
     override fun onDestroy() {
         token++
         cancelScan.set(true)
