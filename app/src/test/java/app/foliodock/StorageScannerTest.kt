@@ -44,7 +44,7 @@ class StorageScannerTest {
     @Test fun cancellationStopsTraversal() {
         val root = temporary.newFolder("cancel")
         File(root, "one.docx").writeText("fixture")
-        assertTrue(StorageScanner.scan(listOf(root)) { true }.cancelled)
+        assertTrue(StorageScanner.scan(listOf(root), cancelled = { true }).cancelled)
     }
     @Test fun neverChangesOriginalContent() {
         val root = temporary.newFolder("original")
