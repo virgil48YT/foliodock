@@ -1,4 +1,4 @@
-# FolioDock 4.1
+# FolioDock 4.2
 
 ## Download
 
@@ -8,20 +8,18 @@
 
 Direct `.apk` assets (not ZIP archives). Requires **Android 8.0+**.
 
-## What's new in 4.1
+## What's new in 4.2
 
-- **Redesigned UI & Themes:** Grouped-card menus, full **Settings** tab, crisp line icons, colored folded-corner file badges, and **App theme** switching between **Default** (pure `#000000` AMOLED) and **Liquid Glass**.
-- **Interactive Floating Liquid Glass Dock:** Translucent rounded capsule with a smooth press-hold-and-drag glass lens that slides between **Files**, **Scan**, **Recent**, and **Settings** with subtle haptics and spring snap-back.
-- **Fixed Navigation Alignment:** Centered icons and labels cleanly in both themes.
-- **Multi-Page PDF Reader:** Rebuilt with exact viewport-based lazy rendering, 6-page LRU cache, **pinch-to-zoom (up to 5×)**, double-tap zoom, fling scrolling, bottom page bar (`‹ Page X of Y ▾ ›`), jump-to-page chooser, and **Print PDF**.
-- **Bookmarks & Continue Reading:** Bookmark any page/slide/sheet inside a document and jump right back in from the **Continue reading** card on **Files**.
-- **Android 12+ Frosted Blur:** Real hardware `RenderEffect` blur behind modal sheets when **Liquid Glass** is enabled.
-- **Share Page as PNG:** Export the current PDF page or Office view as an image from the Reader 3-dot menu.
-- **Library & Reader Upgrades:** Sort options (`Recent`, `Name`, `Size`, `Type`), **Pin to top** (`★`), live scan progress, 250 MB auto-trimmed preview cache + manual cleanup, rendered **Markdown** toggle, reading position memory, fullscreen tap toggle, **Keep screen on**, **Document info**, and **Check for updates** link (zero `INTERNET` permission).
+- **True iOS-style Liquid Glass optics:** Real-time `RenderNode` backdrop blur (Android 12+) plus custom AGSL `RuntimeShader` edge refraction, subtle rim chromatic dispersion, and directional Fresnel specular highlights (Android 13+) across both the floating bottom dock and top header. Graceful fallback on Android 8–11.
+- **Optical lens magnification:** Pressing, holding, and sliding the floating dock pill physically magnifies icons and labels underneath with zero ghosting on all Android 8.0+ devices.
+- **Damped spring physics & droplet squish:** Velocity-aware `Choreographer` spring simulation with horizontal stretch proportional to drag speed and rubber-band edge resistance.
+- **Scroll-linked glass chrome:** Lists scroll behind the frosted top header, and the floating dock subtly compacts on scroll down and restores on scroll up.
+- **Ambient obsidian glass backdrop:** Subtle deep sapphire/teal/violet orbs give Liquid Glass real depth even over dark cards.
+- **Unified glass sheets & switches:** Theme picker, Sort picker, Bookmarks, About, Document info, and error sheets now share the blurred `SettingsSheet` surface with checkmarks, and `GlassSwitch` thumbs inflate into liquid pills when pressed.
 
 ## Update without uninstalling
 
-Install this APK directly over your existing release-signed FolioDock. The package ID (`app.foliodock`) and signing key are unchanged, and the internal version code is higher (`41xxxx`). Your imported copies, pins, bookmarks, reading positions, preferences, and index are preserved.
+Install this APK directly over your existing release-signed FolioDock. The package ID (`app.foliodock`) and signing key are unchanged, and the internal version code is higher (`42xxxx`). Your imported copies, pins, bookmarks, reading positions, preferences, and index are preserved.
 
 ## Privacy & Limits
 

@@ -29,6 +29,7 @@ object SettingsSheet {
             val title: String,
             val value: String = "",
             val subtitle: String = "",
+            val checked: Boolean = false,
             val dismissOnClick: Boolean = true,
             val onClick: () -> Unit
         ) : Item()
@@ -144,8 +145,13 @@ object SettingsSheet {
                     }
                     row.addView(valueLabel)
                 }
-                row.addView(LineIconView(ctx, IconKind.CHEVRON, AppTheme.muted, sizeDp = 16, strokeDp = 1.8f),
-                    LinearLayout.LayoutParams(dp(16), dp(16)))
+                if (item.checked) {
+                    row.addView(LineIconView(ctx, IconKind.CHECK, AppTheme.accentBlue, sizeDp = 18, strokeDp = 2.2f),
+                        LinearLayout.LayoutParams(dp(18), dp(18)))
+                } else {
+                    row.addView(LineIconView(ctx, IconKind.CHEVRON, AppTheme.muted, sizeDp = 16, strokeDp = 1.8f),
+                        LinearLayout.LayoutParams(dp(16), dp(16)))
+                }
                 row.setOnClickListener {
                     if (item.dismissOnClick) dismiss?.invoke()
                     item.onClick()
@@ -154,6 +160,19 @@ object SettingsSheet {
             is Item.Toggle -> {
                 val sw = GlassSwitch(ctx, item.initial)
                 row.addView(sw, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(8), 0, 0, 0) })
+                row.setOnTouchListener { v, event ->
+                    when (event.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            sw.setPressedVisual(true)
+                            v.animate().scaleX(0.985f).scaleY(0.985f).alpha(0.92f).setDuration(90L).start()
+                        }
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                            sw.setPressedVisual(false)
+                            v.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(150L).start()
+                        }
+                    }
+                    false
+                }
                 row.setOnClickListener {
                     AppTheme.hapticTick(row)
                     val next = !sw.isChecked
@@ -255,6 +274,140 @@ object SettingsSheet {
             sheet.alpha = 0f
             sheet.animate().translationY(0f).alpha(1f)
                 .setDuration(230L).setInterpolator(DecelerateInterpolator()).start()
+        }
+        dialog.setOnDismissListener {
+            AppTheme.setBackdropBlur(blurTarget, false)
+        }
+        dialog.show()
+        dialog.show()
+    }
+
+    /** Sleek glass message/info sheet replacing plain AlertDialog popups. */
+    fun showMessageSheet(
+        activity: Activity,
+        title: String,
+        message: String,
+        subtitle: String = "",
+        primaryLabel: String? = null,
+        onPrimary: (() -> Unit)? = null,
+        blurTarget: View? = null
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        fun dp(n: Int) = AppTheme.dp(activity, n)
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val scrim = FrameLayout(activity).apply {
+            setBackgroundColor(AppTheme.scrim)
+            setOnClickListener { dialog.dismiss() }
+        }
+        val sheet = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppTheme.sheetBackground(activity)
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(20), dp(10), dp(20), dp(22))
+        }
+        val handle = View(activity).apply {
+            background = GradientDrawable().apply {
+                setColor(if (AppTheme.isGlass) Color.argb(95, 255, 255, 255) else Color.rgb(68, 68, 76))
+                cornerRadius = AppTheme.dpf(activity, 3f)
+            }
+        }
+        sheet.addView(handle, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setMargins(0, 0, 0, dp(14))
+        })
+        sheet.addView(TextView(activity).apply {
+            text = title
+            textSize = 18f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(AppTheme.ink)
+        })
+        if (subtitle.isNotBlank()) {
+            sheet.addView(TextView(activity).apply {
+                text = subtitle
+                textSize = 12.5f
+                setTextColor(AppTheme.muted)
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+        val card = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppTheme.card(activity, 14)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        card.addView(TextView(activity).apply {
+            text = message
+            textSize = 14f
+            setTextColor(AppTheme.ink)
+            setLineSpacing(dp(4).toFloat(), 1f)
+            setTextIsSelectable(true)
+        })
+        val scroll = ScrollView(activity).apply { isVerticalScrollBarEnabled = false }
+        scroll.addView(card)
+        val maxBodyH = (activity.resources.displayMetrics.heightPixels * 0.50f).toInt()
+        sheet.addView(scroll, LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(0, dp(14), 0, dp(16))
+        })
+        scroll.post {
+            if (scroll.height > maxBodyH) {
+                scroll.layoutParams = (scroll.layoutParams as LinearLayout.LayoutParams).apply { height = maxBodyH }
+            }
+        }
+        val btnRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        if (primaryLabel != null && onPrimary != null) {
+            val secondary = TextView(activity).apply {
+                text = "Close"
+                textSize = 14f
+                setTextColor(AppTheme.ink)
+                background = AppTheme.pill(activity, active = false, radiusDp = 18)
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+                setOnClickListener { dialog.dismiss() }
+            }
+            AppTheme.attachPressEffect(secondary)
+            btnRow.addView(secondary, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(10), 0) })
+            val primary = TextView(activity).apply {
+                text = primaryLabel
+                textSize = 14f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(AppTheme.pillActiveInk)
+                background = AppTheme.pill(activity, active = true, radiusDp = 18)
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+                setOnClickListener { dialog.dismiss(); onPrimary() }
+            }
+            AppTheme.attachPressEffect(primary)
+            btnRow.addView(primary)
+        } else {
+            val close = TextView(activity).apply {
+                text = "Done"
+                textSize = 14f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(AppTheme.pillActiveInk)
+                background = AppTheme.pill(activity, active = true, radiusDp = 18)
+                setPadding(dp(22), dp(10), dp(22), dp(10))
+                setOnClickListener { dialog.dismiss() }
+            }
+            AppTheme.attachPressEffect(close)
+            btnRow.addView(close)
+        }
+        sheet.addView(btnRow, LinearLayout.LayoutParams(-1, -2))
+        scrim.addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        dialog.setContentView(scrim)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0f)
+        }
+        dialog.setOnShowListener {
+            AppTheme.setBackdropBlur(blurTarget, true)
+            sheet.translationY = 120f
+            sheet.alpha = 0f
+            sheet.animate().translationY(0f).alpha(1f)
+                .setDuration(220L).setInterpolator(DecelerateInterpolator()).start()
         }
         dialog.setOnDismissListener {
             AppTheme.setBackdropBlur(blurTarget, false)

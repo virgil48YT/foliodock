@@ -61,17 +61,9 @@ object AppTheme {
     fun dp(ctx: Context, value: Int): Int = (value * ctx.resources.displayMetrics.density).roundToInt()
     fun dpf(ctx: Context, value: Float): Float = value * ctx.resources.displayMetrics.density
 
-    /** Screen backdrop: pure black in AMOLED, calm obsidian-blue depth gradient in Liquid Glass. */
+    /** Screen backdrop: pure black in Default, calm obsidian ambient-orb canvas in Liquid Glass. */
     fun screenBackground(): Drawable = if (isGlass) {
-        GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            intArrayOf(
-                Color.rgb(14, 19, 30),
-                Color.rgb(8, 10, 16),
-                Color.rgb(6, 7, 11),
-                Color.rgb(11, 14, 22)
-            )
-        )
+        AmbientGlassDrawable()
     } else {
         GradientDrawable().apply { setColor(Color.BLACK) }
     }
@@ -206,11 +198,32 @@ class GlassSwitch(context: Context, initial: Boolean = false) : View(context) {
         strokeWidth = 1f * density
     }
     private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val thumbRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * density
+    }
+    private val thumbRect = RectF()
     private var progress = if (initial) 1f else 0f
+    private var pressScale = 0f
     private var animator: ValueAnimator? = null
+    private var pressAnim: ValueAnimator? = null
 
     var isChecked: Boolean = initial
         private set
+
+    fun setPressedVisual(pressed: Boolean) {
+        val target = if (pressed) 1f else 0f
+        pressAnim?.cancel()
+        pressAnim = ValueAnimator.ofFloat(pressScale, target).apply {
+            duration = if (pressed) 120L else 190L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                pressScale = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
 
     fun setChecked(checked: Boolean, animate: Boolean = true) {
         if (isChecked == checked && animator == null) return
@@ -267,8 +280,23 @@ class GlassSwitch(context: Context, initial: Boolean = false) : View(context) {
         val endX = w - 3f * density - thumbR
         val cx = startX + (endX - startX) * progress
         val cy = h / 2f
-        thumbPaint.color = blendColor(Color.rgb(210, 212, 220), Color.rgb(18, 20, 26), progress)
-        canvas.drawCircle(cx, cy, thumbR, thumbPaint)
+        val stretchX = thumbR + 4.5f * density * pressScale
+        val stretchY = thumbR + 1.5f * density * pressScale
+        thumbRect.set(cx - stretchX, cy - stretchY, cx + stretchX, cy + stretchY)
+        if (AppTheme.isGlass && pressScale > 0.05f) {
+            // iOS 26 liquid lens pill while pressed/toggling
+            thumbPaint.color = blendColor(
+                Color.rgb(218, 224, 236),
+                Color.argb(185, 240, 246, 255),
+                pressScale
+            )
+            thumbRimPaint.color = Color.argb((190 * pressScale).roundToInt(), 255, 255, 255)
+            canvas.drawRoundRect(thumbRect, stretchY, stretchY, thumbPaint)
+            canvas.drawRoundRect(thumbRect, stretchY, stretchY, thumbRimPaint)
+        } else {
+            thumbPaint.color = blendColor(Color.rgb(210, 212, 220), Color.rgb(18, 20, 26), progress)
+            canvas.drawRoundRect(thumbRect, stretchY, stretchY, thumbPaint)
+        }
     }
 
     private fun blendColor(a: Int, b: Int, t: Float): Int {

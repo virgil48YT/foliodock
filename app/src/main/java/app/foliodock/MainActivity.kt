@@ -87,6 +87,8 @@ class MainActivity : Activity() {
     private var libraryVisible = false
     private var scanStatus = "Scan storage to find documents on this device."
     private var scanStatusView: TextView? = null
+    private var glassHeader: GlassHeaderFrame? = null
+    private var glassNavBar: LiquidNavBar? = null
     private var searchRunnable: Runnable? = null
     private val cancelScan = AtomicBoolean(false)
     private val indexFile by lazy { File(filesDir, "device-documents.index") }
@@ -353,6 +355,8 @@ class MainActivity : Activity() {
         libraryVisible = false
         scanStatusView = null
         readerHeaderView = null
+        glassHeader = null
+        glassNavBar = null
         pdf?.close(); pdf = null
         office?.close(); office = null
         root = column().apply { background = AppTheme.screenBackground() }
@@ -377,53 +381,91 @@ class MainActivity : Activity() {
         newScreen()
         libraryVisible = true
 
-        // Top Header (matches Photo 2)
-        val header = row().apply {
+        // Top Header (matches Photo 2; frosted/refractive glass in Liquid Glass mode)
+        val headerRow = row().apply {
             setPadding(dp(18), dp(8), dp(6), dp(8))
-            setBackgroundColor(AppTheme.headerBg)
         }
-        header.addView(label("FolioDock", 22f, AppTheme.ink, true), LinearLayout.LayoutParams(0, -2, 1f))
+        headerRow.addView(label("FolioDock", 22f, AppTheme.ink, true), LinearLayout.LayoutParams(0, -2, 1f))
         if (activeTab != HomeTab.SETTINGS) {
             val scanLabel = if (scanRunning) "Stop" else "Scan"
-            header.addView(pillAction(IconKind.SCAN, scanLabel, primary = false) {
+            headerRow.addView(pillAction(IconKind.SCAN, scanLabel, primary = false) {
                 if (scanRunning) { cancelScan.set(true); toast("Stopping scan…") }
                 else if (hasStorageAccess()) scanDevice() else explainStorage()
             }, LinearLayout.LayoutParams(-2, dp(38)).apply { setMargins(0, 0, dp(8), 0) })
-            header.addView(pillAction(IconKind.PLUS, "Open", primary = true) { pick() },
+            headerRow.addView(pillAction(IconKind.PLUS, "Open", primary = true) { pick() },
                 LinearLayout.LayoutParams(-2, dp(38)).apply { setMargins(0, 0, dp(2), 0) })
         }
-        header.addView(iconButton(IconKind.MORE, "Library options", sizeDp = 20) { libraryOptions() },
+        headerRow.addView(iconButton(IconKind.MORE, "Library options", sizeDp = 20) { libraryOptions() },
             LinearLayout.LayoutParams(dp(42), dp(42)))
-        root.add(header, height = dp(58))
 
         val contentHost = FrameLayout(this)
-        root.addView(contentHost, LinearLayout.LayoutParams(-1, 0, 1f))
-
         val bodyArea = FrameLayout(this)
-        contentHost.addView(bodyArea, FrameLayout.LayoutParams(-1, -1))
-
-        if (activeTab == HomeTab.SETTINGS) {
-            buildSettingsTab(bodyArea)
-        } else {
-            buildFilesTab(bodyArea, recentOnly = (activeTab == HomeTab.RECENT))
-        }
-
         val navBar = buildBottomNav()
+
         if (AppTheme.isGlass) {
+            root.addView(contentHost, LinearLayout.LayoutParams(-1, 0, 1f))
             contentHost.clipChildren = false
             contentHost.clipToPadding = false
+            contentHost.addView(bodyArea, FrameLayout.LayoutParams(-1, -1))
+
+            val gh = GlassHeaderFrame(this).apply {
+                addView(headerRow, FrameLayout.LayoutParams(-1, -1))
+            }
+            glassHeader = gh
+            contentHost.addView(gh, FrameLayout.LayoutParams(-1, dp(58), Gravity.TOP))
+
+            val lnb = navBar as? LiquidNavBar
+            glassNavBar = lnb
             contentHost.addView(navBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply {
                 setMargins(dp(14), 0, dp(14), dp(12))
             })
+
+            if (activeTab == HomeTab.SETTINGS) buildSettingsTab(bodyArea)
+            else buildFilesTab(bodyArea, recentOnly = (activeTab == HomeTab.RECENT))
+
+            gh.bindBackdrop(bodyArea)
+            lnb?.bindBackdrop(bodyArea)
+            bodyArea.post {
+                if (!isDestroyed && libraryVisible) {
+                    gh.notifyBackdropChanged()
+                    lnb?.notifyBackdropChanged()
+                }
+            }
         } else {
+            headerRow.setBackgroundColor(AppTheme.headerBg)
+            root.add(headerRow, height = dp(58))
+            root.addView(contentHost, LinearLayout.LayoutParams(-1, 0, 1f))
+            contentHost.addView(bodyArea, FrameLayout.LayoutParams(-1, -1))
+            if (activeTab == HomeTab.SETTINGS) buildSettingsTab(bodyArea)
+            else buildFilesTab(bodyArea, recentOnly = (activeTab == HomeTab.RECENT))
             root.add(navBar, height = dp(60))
+        }
+    }
+
+    private fun attachGlassScrollListener(scroll: ScrollView) {
+        if (!AppTheme.isGlass) return
+        var lastScrollY = 0
+        scroll.viewTreeObserver.addOnScrollChangedListener {
+            if (isDestroyed || !libraryVisible) return@addOnScrollChangedListener
+            val y = scroll.scrollY
+            val dy = y - lastScrollY
+            lastScrollY = y
+            if (y <= dp(12)) {
+                glassNavBar?.setCompact(false)
+            } else if (dy > dp(6)) {
+                glassNavBar?.setCompact(true)
+            } else if (dy < -dp(6)) {
+                glassNavBar?.setCompact(false)
+            }
+            glassHeader?.notifyBackdropChanged()
+            glassNavBar?.notifyBackdropChanged()
         }
     }
 
     private fun buildSettingsTab(parent: FrameLayout) {
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false }
         val wrapper = column().apply {
-            setPadding(0, 0, 0, if (AppTheme.isGlass) dp(88) else dp(8))
+            setPadding(0, if (AppTheme.isGlass) dp(60) else 0, 0, if (AppTheme.isGlass) dp(92) else dp(8))
         }
         wrapper.addView(label("Settings", 26f, AppTheme.ink, true).apply {
             setPadding(dp(20), dp(12), dp(20), dp(4))
@@ -509,31 +551,39 @@ class MainActivity : Activity() {
         wrapper.addView(SettingsSheet.buildGroupedList(this, groups))
         scroll.addView(wrapper)
         parent.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        attachGlassScrollListener(scroll)
     }
 
     private fun showThemePicker() {
         val modes = ThemeMode.values()
-        val currentIdx = modes.indexOf(AppTheme.mode).coerceAtLeast(0)
-        val dialog = AlertDialog.Builder(this).setTitle("App theme")
-            .setSingleChoiceItems(modes.map { "${it.label}\n${it.subtitle}" }.toTypedArray(), currentIdx) { d, idx ->
-                val selected = modes[idx]
+        val items = modes.map { mode ->
+            SettingsSheet.Item.Action(
+                icon = IconKind.PALETTE,
+                title = mode.label,
+                subtitle = mode.subtitle,
+                checked = (mode == AppTheme.mode)
+            ) {
                 AppTheme.hapticTick(root)
-                AppTheme.mode = selected
-                prefs.edit().putString("app_theme", selected.id).apply()
-                d.dismiss()
+                AppTheme.mode = mode
+                prefs.edit().putString("app_theme", mode.id).apply()
                 if (libraryVisible) showLibrary()
             }
-            .setNegativeButton("Close", null).create()
-        dialog.show()
+        }
+        SettingsSheet.showSheet(
+            this, "App theme", "Choose your FolioDock surface style",
+            listOf(SettingsSheet.Group("Theme", items)),
+            blurTarget = root
+        )
     }
 
     private fun buildFilesTab(parent: FrameLayout, recentOnly: Boolean) {
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false }
         val content = column().apply {
-            setPadding(dp(16), dp(4), dp(16), if (AppTheme.isGlass) dp(92) else dp(18))
+            setPadding(dp(16), if (AppTheme.isGlass) dp(66) else dp(4), dp(16), if (AppTheme.isGlass) dp(96) else dp(18))
         }
         scroll.addView(content)
         parent.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        attachGlassScrollListener(scroll)
 
         // Pill Search Bar (matches Photo 2)
         val searchBox = row().apply {
@@ -702,6 +752,14 @@ class MainActivity : Activity() {
                 }
                 list.addView(more, LinearLayout.LayoutParams(-1, dp(44)).apply { setMargins(0, dp(8), 0, dp(4)) })
             }
+            if (AppTheme.isGlass) {
+                list.post {
+                    if (!isDestroyed && libraryVisible) {
+                        glassHeader?.notifyBackdropChanged()
+                        glassNavBar?.notifyBackdropChanged()
+                    }
+                }
+            }
         }
 
         LibraryFilters.labels.forEach { filter ->
@@ -752,13 +810,23 @@ class MainActivity : Activity() {
     }
 
     private fun showSortPicker() {
-        AlertDialog.Builder(this).setTitle("Sort documents")
-            .setSingleChoiceItems(LibrarySort.values().map { it.label }.toTypedArray(), librarySort.ordinal) { dialog, idx ->
-                librarySort = LibrarySort.values()[idx]
-                prefs.edit().putInt("library_sort", librarySort.ordinal).apply()
-                dialog.dismiss()
+        val items = LibrarySort.values().map { sort ->
+            SettingsSheet.Item.Action(
+                icon = IconKind.SORT,
+                title = sort.label,
+                checked = (sort == librarySort)
+            ) {
+                AppTheme.hapticTick(root)
+                librarySort = sort
+                prefs.edit().putInt("library_sort", sort.ordinal).apply()
                 if (libraryVisible) showLibrary()
-            }.setNegativeButton("Close", null).show()
+            }
+        }
+        SettingsSheet.showSheet(
+            this, "Sort documents", "Pinned files always stay at the top",
+            listOf(SettingsSheet.Group("Order by", items)),
+            blurTarget = root
+        )
     }
 
     private fun buildBottomNav(): View {
@@ -1218,15 +1286,21 @@ class MainActivity : Activity() {
                 navItems += SettingsSheet.Item.Action(
                     IconKind.BOOKMARK, "Bookmarks", value = "${bms.size}"
                 ) {
-                    AlertDialog.Builder(this).setTitle("Bookmarks")
-                        .setItems(bms.map { "Page ${it + 1}" }.toTypedArray()) { _, idx ->
-                            val target = bms[idx]
+                    val bmItems = bms.map { target ->
+                        SettingsSheet.Item.Action(IconKind.BOOKMARK, "Page ${target + 1}") {
+                            AppTheme.hapticTick(root)
                             when {
                                 pdf != null -> pdf?.goToPage(target)
                                 office != null -> office?.goToPage(target)
                                 else -> { sectionIndex = target; rowStart = 0; renderSection() }
                             }
-                        }.setNegativeButton("Close", null).show()
+                        }
+                    }
+                    SettingsSheet.showSheet(
+                        this, "Bookmarks", currentName,
+                        listOf(SettingsSheet.Group("Saved pages", bmItems)),
+                        blurTarget = root
+                    )
                 }
             }
         }
@@ -1558,14 +1632,19 @@ class MainActivity : Activity() {
     }
 
     private fun appVersionName(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "4.1"
-    } catch (_: Exception) { "4.1" }
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "4.2"
+    } catch (_: Exception) { "4.2" }
 
     private fun about() {
-        AlertDialog.Builder(this).setTitle("FolioDock · ${appVersionName()}")
-            .setMessage("An offline document reader with Default and Liquid Glass themes.\n\nOffice layout: LibreOffice 26.2.6.3 renders DOC / DOCX, XLS / XLSX, PPT / PPTX, OpenDocument, RTF, and related formats, including formatting and images. Read-only; macros are disabled.\n\nPDF: native multi-page rendering with pinch-to-zoom, double-tap zoom, page navigation, and printing.\n\nText / Markdown / CSV / TSV: searchable text, rendered Markdown, and table previews.\n\nNo network permission, tracking, ads, or cloud upload. Android backups are disabled. Originals remain unchanged.\n\nLimits: 80 MB import. 64-bit ARM and x86_64 Android 8.0+.")
-            .setNeutralButton("Licenses") { _, _ -> showLicenses() }
-            .setPositiveButton("Close", null).show()
+        SettingsSheet.showMessageSheet(
+            this,
+            title = "FolioDock · ${appVersionName()}",
+            subtitle = "Offline Document Reader",
+            message = "An offline document reader with Default and iOS-inspired Liquid Glass themes.\n\nOffice layout: LibreOffice 26.2.6.3 renders DOC / DOCX, XLS / XLSX, PPT / PPTX, OpenDocument, RTF, and related formats, including formatting and images. Read-only; macros are disabled.\n\nPDF: native multi-page rendering with pinch-to-zoom, double-tap zoom, page navigation, PNG export, and printing.\n\nText / Markdown / CSV / TSV: searchable text, rendered Markdown, and table previews.\n\nNo network permission, tracking, ads, or cloud upload. Android backups are disabled. Originals remain unchanged.\n\nLimits: 80 MB import. 64-bit ARM and x86_64 Android 8.0+.",
+            primaryLabel = "Licenses",
+            onPrimary = { showLicenses() },
+            blurTarget = root
+        )
     }
 
     private fun showLicenses() {
@@ -1599,7 +1678,11 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun error(title: String, message: String) { if (!isFinishing) AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show() }
+    private fun error(title: String, message: String) {
+        if (!isFinishing && !isDestroyed) {
+            SettingsSheet.showMessageSheet(this, title = title, message = message, blurTarget = if (::root.isInitialized) root else null)
+        }
+    }
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     @Deprecated("Platform back callback keeps support for Android 8+")

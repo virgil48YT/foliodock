@@ -1,33 +1,34 @@
 package app.foliodock
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Bottom navigation bar for FolioDock 4.0.
+ * Bottom navigation bar for FolioDock 4.2.
  *
  * - Default theme: crisp full-width AMOLED bar with perfectly centered icon + label columns.
- * - Liquid Glass theme: floating translucent capsule dock with an interactive iOS-style
- *   glass lens bubble that smoothly slides, scales up when pressed/held, follows horizontal
- *   dragging across tabs with subtle haptics, and snaps with a gentle overshoot on release.
+ * - Liquid Glass theme: floating capsule dock with real RenderNode blur (API 31+), AGSL
+ *   edge refraction & subtle chromatic rim (API 33+), optical icon magnification inside
+ *   the draggable lens (all Android versions), damped spring physics, velocity-driven
+ *   droplet stretch, edge rubber-banding, shifting specular light, and scroll-to-compact.
  */
 class LiquidNavBar(
     context: Context,
@@ -42,19 +43,44 @@ class LiquidNavBar(
     private var selectedIndex = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
     private var activeIndex = selectedIndex
 
-    // Floating lens animation state (in tab-index float space: 0f .. items.lastIndex)
-    private var lensPos = selectedIndex.toFloat()
-    private var lensPress = 0f // 0 = resting pill, 1 = held/dragged expanded glass lens
-    private var posAnimator: ValueAnimator? = null
-    private var pressAnimator: ValueAnimator? = null
+    // Damped spring state (velocity-aware, smoothly interruptible)
+    private val posSpring = SpringValue(selectedIndex.toFloat(), stiffness = 420f, damping = 28f)
+    private val pressSpring = SpringValue(0f, stiffness = 480f, damping = 26f)
+    private val squishSpring = SpringValue(0f, stiffness = 340f, damping = 22f)
+    private val compactSpring = SpringValue(0f, stiffness = 260f, damping = 26f)
+    private var lastFrameNs = 0L
+    private var frameScheduled = false
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            frameScheduled = false
+            val dt = if (lastFrameNs == 0L) 0.016f else (frameTimeNanos - lastFrameNs) / 1_000_000_000f
+            lastFrameNs = frameTimeNanos
+            var moving = false
+            if (!isDragging) {
+                moving = posSpring.step(dt) || moving
+            }
+            moving = pressSpring.step(dt) || moving
+            moving = squishSpring.step(dt) || moving
+            moving = compactSpring.step(dt) || moving
+            applyCompactTransform()
+            invalidate()
+            if (moving) scheduleFrame() else lastFrameNs = 0L
+        }
+    }
 
     private var isDragging = false
     private var downX = 0f
+    private var lastMoveX = 0f
+    private var lastMoveTimeMs = 0L
     private var downIndex = selectedIndex
     private var lastHapticIndex = selectedIndex
 
+    private val backdrop = GlassBackdropRenderer(this)
     private val capsuleRect = RectF()
     private val lensRect = RectF()
+    private val lensPath = Path()
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -62,11 +88,16 @@ class LiquidNavBar(
         strokeWidth = 1f * density
     }
     private val lensFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val lensInnerShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f * density
+    }
     private val lensRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.25f * density
     }
     private val lensGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -92,7 +123,7 @@ class LiquidNavBar(
                 context, item.icon,
                 color = tintFor(i),
                 sizeDp = 22,
-                strokeDp = if (i == selectedIndex) 2.0f else 1.7f
+                strokeDp = if (i == selectedIndex) 2.05f else 1.7f
             )
             val label = TextView(context).apply {
                 text = item.label
@@ -120,13 +151,53 @@ class LiquidNavBar(
         addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
+    fun bindBackdrop(source: View?) {
+        if (glass) {
+            backdrop.bindSource(source)
+            invalidate()
+        }
+    }
+
+    fun notifyBackdropChanged() {
+        if (glass) {
+            backdrop.markDirty()
+            invalidate()
+        }
+    }
+
+    /** Gently compact the floating dock while scrolling down; restore when scrolling up. */
+    fun setCompact(compact: Boolean) {
+        if (!glass) return
+        val target = if (compact && !isDragging) 1f else 0f
+        if (compactSpring.target != target) {
+            compactSpring.target = target
+            scheduleFrame()
+        }
+    }
+
+    private fun applyCompactTransform() {
+        if (!glass) return
+        val c = compactSpring.value.coerceIn(0f, 1f)
+        val s = 1f - 0.055f * c
+        scaleX = s
+        scaleY = s
+        translationY = dpf(8f) * c
+    }
+
+    private fun scheduleFrame() {
+        if (!frameScheduled && isAttachedToWindow) {
+            frameScheduled = true
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+    }
+
     private fun dp(n: Int): Int = (n * density).roundToInt()
     private fun dpf(n: Float): Float = n * density
 
-    private fun tintFor(index: Int): Int {
-        return if (index == activeIndex) AppTheme.accentBlue
-        else if (glass) Color.rgb(212, 218, 232)
-        else AppTheme.muted
+    private fun tintFor(index: Int): Int = when {
+        index == activeIndex -> AppTheme.accentBlue
+        glass -> Color.rgb(218, 224, 238)
+        else -> AppTheme.muted
     }
 
     private fun refreshTabTints() {
@@ -140,32 +211,6 @@ class LiquidNavBar(
         }
     }
 
-    private fun animateLensTo(target: Float, overshoot: Boolean = true) {
-        posAnimator?.cancel()
-        posAnimator = ValueAnimator.ofFloat(lensPos, target).apply {
-            duration = if (overshoot) 280L else 120L
-            interpolator = if (overshoot) OvershootInterpolator(0.9f) else DecelerateInterpolator()
-            addUpdateListener {
-                lensPos = it.animatedValue as Float
-                invalidate()
-            }
-            start()
-        }
-    }
-
-    private fun animatePress(target: Float) {
-        pressAnimator?.cancel()
-        pressAnimator = ValueAnimator.ofFloat(lensPress, target).apply {
-            duration = if (target > lensPress) 160L else 220L
-            interpolator = if (target > lensPress) DecelerateInterpolator() else OvershootInterpolator(1.1f)
-            addUpdateListener {
-                lensPress = it.animatedValue as Float
-                invalidate()
-            }
-            start()
-        }
-    }
-
     private fun indexFromX(x: Float): Int {
         if (items.isEmpty() || row.width <= 0) return 0
         val innerLeft = row.paddingLeft.toFloat()
@@ -174,13 +219,25 @@ class LiquidNavBar(
         return (fraction * items.size).toInt().coerceIn(0, items.lastIndex)
     }
 
-    private fun floatPosFromX(x: Float): Float {
+    /** Continuous tab position with smooth rubber-band resistance beyond the first/last tab. */
+    private fun rubberPosFromX(x: Float): Float {
         if (items.size <= 1 || row.width <= 0) return 0f
         val innerLeft = row.paddingLeft.toFloat()
         val innerWidth = (row.width - row.paddingLeft - row.paddingRight).coerceAtLeast(1).toFloat()
         val tabW = innerWidth / items.size
         val raw = (x - innerLeft - tabW * 0.5f) / tabW
-        return raw.coerceIn(0f, items.lastIndex.toFloat())
+        val max = items.lastIndex.toFloat()
+        return when {
+            raw < 0f -> {
+                val over = -raw
+                -(over * 0.22f) / (1f + over * 0.55f)
+            }
+            raw > max -> {
+                val over = raw - max
+                max + (over * 0.22f) / (1f + over * 0.55f)
+            }
+            else -> raw
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -189,24 +246,41 @@ class LiquidNavBar(
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 downX = event.x
+                lastMoveX = event.x
+                lastMoveTimeMs = event.eventTime
                 downIndex = indexFromX(event.x)
                 lastHapticIndex = downIndex
                 isDragging = false
                 if (glass) {
-                    animatePress(1f)
+                    compactSpring.target = 0f
+                    pressSpring.target = 1f
                     if (downIndex != activeIndex) {
                         activeIndex = downIndex
                         refreshTabTints()
-                        animateLensTo(downIndex.toFloat(), overshoot = false)
+                        posSpring.target = downIndex.toFloat()
                     }
+                    scheduleFrame()
                 }
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (abs(event.x - downX) > dpf(6f)) isDragging = true
-                if (glass) {
-                    posAnimator?.cancel()
-                    lensPos = floatPosFromX(event.x)
+                val moved = abs(event.x - downX)
+                if (moved > dpf(6f)) isDragging = true
+                if (glass && isDragging) {
+                    val nowMs = event.eventTime
+                    val dtSec = ((nowMs - lastMoveTimeMs).coerceAtLeast(4L)) / 1000f
+                    val dx = event.x - lastMoveX
+                    lastMoveX = event.x
+                    lastMoveTimeMs = nowMs
+
+                    val tabW = ((row.width - row.paddingLeft - row.paddingRight) / items.size.coerceAtLeast(1)).coerceAtLeast(1)
+                    val velTabs = ((dx / tabW) / dtSec).coerceIn(-12f, 12f)
+                    // Volume-preserving horizontal stretch proportional to drag speed
+                    squishSpring.target = min(abs(velTabs) * 0.14f, 0.34f)
+                    posSpring.velocity = velTabs * 0.25f
+                    posSpring.value = rubberPosFromX(event.x)
+                    posSpring.target = posSpring.value
+
                     val hover = indexFromX(event.x)
                     if (hover != lastHapticIndex) {
                         lastHapticIndex = hover
@@ -214,34 +288,60 @@ class LiquidNavBar(
                         refreshTabTints()
                         AppTheme.hapticTick(this)
                     }
+                    scheduleFrame()
                     invalidate()
                 }
                 return true
             }
             MotionEvent.ACTION_UP -> {
                 val target = if (isDragging) indexFromX(event.x) else downIndex
+                isDragging = false
                 activeIndex = target
                 selectedIndex = target
                 refreshTabTints()
                 if (glass) {
-                    animatePress(0f)
-                    animateLensTo(target.toFloat(), overshoot = true)
+                    pressSpring.target = 0f
+                    squishSpring.target = 0f
+                    posSpring.target = target.toFloat()
+                    scheduleFrame()
                 }
                 AppTheme.hapticTick(this)
                 onSelect(target)
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                isDragging = false
                 activeIndex = selectedIndex
                 refreshTabTints()
                 if (glass) {
-                    animatePress(0f)
-                    animateLensTo(selectedIndex.toFloat(), overshoot = true)
+                    pressSpring.target = 0f
+                    squishSpring.target = 0f
+                    posSpring.target = selectedIndex.toFloat()
+                    scheduleFrame()
                 }
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun computeLensBounds(w: Float, h: Float) {
+        val innerLeft = row.paddingLeft.toFloat()
+        val innerWidth = (w - row.paddingLeft - row.paddingRight).coerceAtLeast(1f)
+        val tabW = innerWidth / items.size.coerceAtLeast(1)
+        val press = pressSpring.value.coerceIn(-0.15f, 1.3f)
+        val squish = squishSpring.value.coerceIn(0f, 0.45f)
+
+        val expandX = dpf(7f) * press + tabW * 0.16f * squish
+        val expandY = dpf(4.5f) * press - dpf(4.5f) * squish
+        val center = innerLeft + (posSpring.value + 0.5f) * tabW
+        val halfW = tabW * 0.5f + expandX - dpf(2f)
+        val lTop = (dpf(5f) - expandY).coerceAtLeast(dpf(1f))
+        val lBottom = (h - dpf(5f) + expandY).coerceAtMost(h - dpf(1f))
+        lensRect.set(center - halfW, lTop, center + halfW, lBottom)
+        val lRadius = ((lBottom - lTop) * 0.5f).coerceAtLeast(1f)
+        lensPath.reset()
+        lensPath.addRoundRect(lensRect, lRadius, lRadius, Path.Direction.CW)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -250,58 +350,78 @@ class LiquidNavBar(
         if (w <= 0f || h <= 0f) return
 
         if (!glass) {
-            // Default AMOLED bar with crisp top hairline
+            bgPaint.shader = null
             bgPaint.color = AppTheme.bottomBarBg
             canvas.drawRect(0f, 0f, w, h, bgPaint)
+            borderPaint.shader = null
             borderPaint.color = AppTheme.cardStroke
             canvas.drawLine(0f, dpf(0.5f), w, dpf(0.5f), borderPaint)
             return
         }
 
-        // Liquid Glass floating capsule dock
-        val radius = h / 2f
+        val radius = h * 0.5f
         capsuleRect.set(dpf(0.5f), dpf(0.5f), w - dpf(0.5f), h - dpf(0.5f))
+        computeLensBounds(w, h)
 
-        // Translucent frosted body
-        bgPaint.shader = LinearGradient(
-            0f, 0f, 0f, h,
-            intArrayOf(
-                Color.argb(66, 200, 215, 240),
-                Color.argb(40, 24, 30, 44),
-                Color.argb(58, 16, 22, 34)
-            ),
-            floatArrayOf(0f, 0.45f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRoundRect(capsuleRect, radius, radius, bgPaint)
+        val lightShift = ((lensRect.centerX() / w.coerceAtLeast(1f)) - 0.5f) * 2f
 
-        // Subtle dark core for text legibility over bright scrolled content
-        sheenPaint.color = Color.argb(115, 10, 14, 22)
-        canvas.drawRoundRect(capsuleRect, radius, radius, sheenPaint)
+        // Soft ambient drop shadow beneath floating dock
+        shadowPaint.color = Color.argb(65, 0, 0, 0)
+        val sh = RectF(capsuleRect.left + dpf(4f), capsuleRect.top + dpf(4f), capsuleRect.right - dpf(4f), capsuleRect.bottom + dpf(5f))
+        canvas.drawRoundRect(sh, radius, radius, shadowPaint)
 
-        // Interactive sliding Liquid Glass lens bubble
-        if (items.isNotEmpty()) {
-            val innerLeft = row.paddingLeft.toFloat()
-            val innerWidth = (w - row.paddingLeft - row.paddingRight).coerceAtLeast(1f)
-            val tabW = innerWidth / items.size
-            val expandX = dpf(6f) * lensPress
-            val expandY = dpf(4f) * lensPress
-            val lLeft = innerLeft + lensPos * tabW - expandX + dpf(2f)
-            val lRight = lLeft + tabW + expandX * 2f - dpf(4f)
-            val lTop = dpf(5f) - expandY
-            val lBottom = h - dpf(5f) + expandY
-            val lRadius = (lBottom - lTop) / 2f
-            lensRect.set(lLeft, lTop, lRight, lBottom)
+        // Real RenderNode blur + AGSL lens refraction (API 31+ / 33+)
+        backdrop.blurRadius = 28f
+        backdrop.lensCenterX = lensRect.centerX()
+        backdrop.lensWidth = lensRect.width()
+        backdrop.lensStrength = (0.35f + 0.65f * pressSpring.value.coerceIn(0f, 1.2f))
+        backdrop.lightShift = lightShift
+        val drewRealBackdrop = backdrop.drawBackdrop(canvas, capsuleRect, radius)
 
-            // Subtle blue-white radial glow inside the lens
-            val cx = (lLeft + lRight) / 2f
-            val cy = (lTop + lBottom) / 2f
-            lensGlowPaint.shader = RadialGradient(
-                cx, cy - (lBottom - lTop) * 0.25f,
-                ((lRight - lLeft) * 0.68f).coerceAtLeast(10f),
+        if (drewRealBackdrop) {
+            // Very delicate dark veil to guarantee crisp white/blue legibility over bright cards
+            sheenPaint.shader = LinearGradient(
+                0f, 0f, 0f, h,
                 intArrayOf(
-                    Color.argb((68 + 38 * lensPress).roundToInt(), 210, 228, 255),
-                    Color.argb((26 + 20 * lensPress).roundToInt(), 110, 165, 255),
+                    Color.argb(48, 200, 218, 248),
+                    Color.argb(92, 10, 14, 24),
+                    Color.argb(62, 18, 26, 42)
+                ),
+                floatArrayOf(0f, 0.48f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(capsuleRect, radius, radius, sheenPaint)
+        } else {
+            // Fallback layered translucent glass for Android 8–11
+            bgPaint.shader = LinearGradient(
+                0f, 0f, 0f, h,
+                intArrayOf(
+                    Color.argb(76, 195, 212, 240),
+                    Color.argb(44, 24, 30, 44),
+                    Color.argb(62, 16, 22, 34)
+                ),
+                floatArrayOf(0f, 0.45f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(capsuleRect, radius, radius, bgPaint)
+            sheenPaint.shader = null
+            sheenPaint.color = Color.argb(120, 10, 14, 22)
+            canvas.drawRoundRect(capsuleRect, radius, radius, sheenPaint)
+        }
+
+        // Translucent draggable Liquid Glass lens body (behind icons)
+        if (items.isNotEmpty()) {
+            val press = pressSpring.value.coerceIn(0f, 1.3f)
+            val lRadius = (lensRect.height() * 0.5f).coerceAtLeast(1f)
+            val cx = lensRect.centerX()
+            val cy = lensRect.centerY()
+
+            lensGlowPaint.shader = RadialGradient(
+                cx, cy - lensRect.height() * 0.28f,
+                (lensRect.width() * 0.72f).coerceAtLeast(10f),
+                intArrayOf(
+                    Color.argb((66 + 44 * press).roundToInt(), 212, 232, 255),
+                    Color.argb((26 + 24 * press).roundToInt(), 96, 160, 255),
                     Color.argb(0, 255, 255, 255)
                 ),
                 floatArrayOf(0f, 0.55f, 1f),
@@ -309,50 +429,107 @@ class LiquidNavBar(
             )
             canvas.drawRoundRect(lensRect, lRadius, lRadius, lensGlowPaint)
 
-            // Glossy translucent lens body
             lensFillPaint.shader = LinearGradient(
-                0f, lTop, 0f, lBottom,
+                0f, lensRect.top, 0f, lensRect.bottom,
                 intArrayOf(
-                    Color.argb((66 + 44 * lensPress).roundToInt(), 255, 255, 255),
-                    Color.argb((22 + 18 * lensPress).roundToInt(), 220, 234, 255),
-                    Color.argb((38 + 26 * lensPress).roundToInt(), 255, 255, 255)
+                    Color.argb((64 + 48 * press).roundToInt(), 255, 255, 255),
+                    Color.argb((20 + 22 * press).roundToInt(), 215, 232, 255),
+                    Color.argb((38 + 30 * press).roundToInt(), 245, 250, 255)
                 ),
                 floatArrayOf(0f, 0.52f, 1f),
                 Shader.TileMode.CLAMP
             )
             canvas.drawRoundRect(lensRect, lRadius, lRadius, lensFillPaint)
+        }
+    }
 
-            // Crisp specular lens rim
-            lensRimPaint.shader = LinearGradient(
-                0f, lTop, 0f, lBottom,
-                intArrayOf(
-                    Color.argb((175 + 55 * lensPress).roundToInt(), 255, 255, 255),
-                    Color.argb((52 + 30 * lensPress).roundToInt(), 255, 255, 255),
-                    Color.argb((120 + 45 * lensPress).roundToInt(), 205, 225, 255)
-                ),
-                floatArrayOf(0f, 0.5f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawRoundRect(lensRect, lRadius, lRadius, lensRimPaint)
+    override fun dispatchDraw(canvas: Canvas) {
+        if (!glass || items.isEmpty() || width <= 0 || height <= 0) {
+            super.dispatchDraw(canvas)
+            return
         }
 
-        // Outer capsule specular rim (matches Image 2's smooth edge highlight)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val radius = h * 0.5f
+        val press = pressSpring.value.coerceIn(0f, 1.3f)
+        val lRadius = (lensRect.height() * 0.5f).coerceAtLeast(1f)
+        val cx = lensRect.centerX()
+        val cy = lensRect.centerY()
+
+        // 1. Draw base icon/label row OUTSIDE the lens so magnified pass has zero ghosting
+        val saveBase = canvas.save()
+        canvas.clipOutPath(lensPath)
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(saveBase)
+
+        // 2. Optical magnification pass INSIDE the Liquid Glass lens bubble (API 26+)
+        val magScale = 1.07f + 0.08f * press
+        val saveMag = canvas.save()
+        canvas.clipPath(lensPath)
+        canvas.scale(magScale, magScale, cx, cy)
+        row.draw(canvas)
+        canvas.restoreToCount(saveMag)
+
+        // 3. Soft inner edge shadow opposite the top light edge (gives true 3D thickness)
+        lensInnerShadowPaint.shader = LinearGradient(
+            0f, lensRect.top, 0f, lensRect.bottom,
+            intArrayOf(
+                Color.argb(0, 0, 0, 0),
+                Color.argb((36 + 22 * press).roundToInt(), 0, 0, 0)
+            ),
+            floatArrayOf(0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(
+            RectF(lensRect.left + dpf(1f), lensRect.top + dpf(1f), lensRect.right - dpf(1f), lensRect.bottom - dpf(1f)),
+            lRadius, lRadius, lensInnerShadowPaint
+        )
+
+        // 4. Crisp specular lens rim wrapping over magnified icons
+        lensRimPaint.shader = LinearGradient(
+            0f, lensRect.top, 0f, lensRect.bottom,
+            intArrayOf(
+                Color.argb((195 + 55 * press).coerceAtMost(255).roundToInt(), 255, 255, 255),
+                Color.argb((52 + 34 * press).roundToInt(), 255, 255, 255),
+                Color.argb((132 + 48 * press).roundToInt(), 205, 226, 255)
+            ),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(lensRect, lRadius, lRadius, lensRimPaint)
+
+        // 5. Outer capsule specular rim + subtle shifting light glint along top curve
         borderPaint.shader = LinearGradient(
             0f, 0f, 0f, h,
             intArrayOf(
-                Color.argb(145, 255, 255, 255),
-                Color.argb(46, 255, 255, 255),
-                Color.argb(105, 220, 232, 255)
+                Color.argb(155, 255, 255, 255),
+                Color.argb(44, 255, 255, 255),
+                Color.argb(112, 215, 230, 255)
             ),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawRoundRect(capsuleRect, radius, radius, borderPaint)
+
+        val glintX = cx.coerceIn(radius, w - radius)
+        glintPaint.shader = RadialGradient(
+            glintX, dpf(1f), dpf(54f),
+            intArrayOf(Color.argb(120, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+            null, Shader.TileMode.CLAMP
+        )
+        canvas.drawLine(
+            (glintX - dpf(48f)).coerceAtLeast(radius * 0.6f), dpf(1f),
+            (glintX + dpf(48f)).coerceAtMost(w - radius * 0.6f), dpf(1f),
+            glintPaint.apply { strokeWidth = dpf(1.4f); strokeCap = Paint.Cap.ROUND }
+        )
     }
 
     override fun onDetachedFromWindow() {
-        posAnimator?.cancel()
-        pressAnimator?.cancel()
+        if (frameScheduled) {
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+            frameScheduled = false
+        }
         super.onDetachedFromWindow()
     }
 }

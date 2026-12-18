@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.2 · 2026-12-19
+
+### Added
+- **Real GPU backdrop blur & AGSL Liquid Glass refraction:** On Android 13+, both the floating bottom dock and the frosted top header capture the live scrolling content into a hardware `RenderNode`, blur it, and run a custom AGSL `RuntimeShader` for Snell-like edge warping, subtle rim chromatic dispersion, and directional Fresnel specular highlights. Android 12 uses real `RenderEffect` frosted blur; Android 8–11 falls back cleanly to layered translucent glass.
+- **Optical magnification inside the draggable dock lens:** Holding or dragging the Liquid Glass pill physically magnifies icons and labels underneath (`clipOutPath` + scaled `clipPath` pass) with zero ghosting on **all** Android 8.0+ devices, paired with a 3D inner shadow and shifting top light glint.
+- **Velocity-aware damped spring physics:** Replaced `ValueAnimator` bounce on the dock with a custom spring solver (`Choreographer`), velocity-driven horizontal droplet stretch/squish, and rubber-band resistance past the first/last tab.
+- **Scroll-linked frosted chrome:** Document lists scroll smoothly behind the floating Liquid Glass header, and the dock gently compacts when scrolling down and expands when scrolling up.
+- **Ambient glass backdrop orbs:** Very subtle deep sapphire/teal/violet obsidian orbs let blurred glass visibly breathe even over dark document lists.
+- **Consistent glass UI everywhere:** Upgraded **App theme**, **Sort**, **Bookmarks**, **About**, **Document info**, and message dialogs to blurred `SettingsSheet` cards with blue checkmarks, plus liquid-inflating `GlassSwitch` thumbs on press.
+
+---
+
 ## 4.1 · 2026-12-19
 
 ### Added
