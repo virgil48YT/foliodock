@@ -66,8 +66,8 @@ class PdfReaderView(
 
     // Viewport state (in virtual unscaled-width coordinates for Y; offsetX/Y in pixels)
     private var scale = 1f
-    private var scrollX = 0f
-    private var scrollY = 0f
+    private var panX = 0f
+    private var panY = 0f
     private var pageWidthBase = 100f
     private var pageTops = FloatArray(0)
     private var pageHeights = FloatArray(0)
@@ -221,7 +221,7 @@ class PdfReaderView(
         val target = index.coerceIn(0, totalPages - 1)
         if (target >= pageTops.size) return
         scroller.abortAnimation()
-        scrollY = (pageTops[target] - labelHeight).coerceAtLeast(0f)
+        panY = (pageTops[target] - labelHeight).coerceAtLeast(0f)
         clampScroll()
         updateCurrentPage()
         requestVisiblePages()
@@ -235,9 +235,9 @@ class PdfReaderView(
         val oldScale = scale
         scale = 1f
         if (oldScale > 0f) {
-            scrollY = scrollY / oldScale
+            panY = panY / oldScale
         }
-        scrollX = 0f
+        panX = 0f
         clampScroll()
         requestVisiblePages()
         surface.invalidate()
@@ -251,7 +251,7 @@ class PdfReaderView(
     private fun recomputeLayout(viewW: Int, viewH: Int) {
         if (pageRatios.isEmpty() || viewW <= 0) return
         val newBase = (viewW - sideMargin * 2f).coerceAtLeast(100f)
-        val anchorRatio = if (totalContentHeight > 0f) scrollY / (totalContentHeight * scale) else 0f
+        val anchorRatio = if (totalContentHeight > 0f) panY / (totalContentHeight * scale) else 0f
         pageWidthBase = newBase
         pageTops = FloatArray(pageRatios.size)
         pageHeights = FloatArray(pageRatios.size)
@@ -265,7 +265,7 @@ class PdfReaderView(
         }
         totalContentHeight = y
         if (initializedLayout && viewH > 0) {
-            scrollY = anchorRatio * totalContentHeight * scale
+            panY = anchorRatio * totalContentHeight * scale
         }
         initializedLayout = true
         clampScroll()
@@ -282,14 +282,14 @@ class PdfReaderView(
     }
 
     private fun clampScroll() {
-        scrollX = scrollX.coerceIn(0f, maxScrollX())
-        scrollY = scrollY.coerceIn(0f, maxScrollY())
+        panX = panX.coerceIn(0f, maxScrollX())
+        panY = panY.coerceIn(0f, maxScrollY())
     }
 
     private fun visiblePageRange(): IntRange {
         if (pageTops.isEmpty() || surface.height <= 0) return 0 until 0
-        val top = scrollY / scale
-        val bottom = (scrollY + surface.height) / scale
+        val top = panY / scale
+        val bottom = (panY + surface.height) / scale
         var first = pageTops.size - 1
         var last = 0
         for (i in pageTops.indices) {
@@ -305,7 +305,7 @@ class PdfReaderView(
 
     private fun updateCurrentPage() {
         if (pageTops.isEmpty()) return
-        val center = (scrollY + surface.height * 0.35f) / scale
+        val center = (panY + surface.height * 0.35f) / scale
         var found = 0
         for (i in pageTops.indices) {
             if (pageTops[i] <= center) found = i else break
@@ -409,8 +409,8 @@ class PdfReaderView(
         val next = (scale * factor).coerceIn(1f, 5f)
         val ratio = next / scale
         if (abs(ratio - 1f) < 0.001f) return
-        scrollX = (scrollX + focusX) * ratio - focusX
-        scrollY = (scrollY + focusY) * ratio - focusY
+        panX = (panX + focusX) * ratio - focusX
+        panY = (panY + focusY) * ratio - focusY
         scale = next
         clampScroll()
         updateCurrentPage()
@@ -474,8 +474,8 @@ class PdfReaderView(
             }
             override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
                 if (!pinch.isInProgress) {
-                    scrollX += dx
-                    scrollY += dy
+                    panX += dx
+                    panY += dy
                     clampScroll()
                     updateCurrentPage()
                     requestVisiblePages()
@@ -486,7 +486,7 @@ class PdfReaderView(
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
                 if (!pinch.isInProgress && totalPages > 0) {
                     scroller.fling(
-                        scrollX.roundToInt(), scrollY.roundToInt(),
+                        panX.roundToInt(), panY.roundToInt(),
                         (-vx).roundToInt(), (-vy).roundToInt(),
                         0, maxScrollX().roundToInt(),
                         0, maxScrollY().roundToInt()
@@ -546,8 +546,8 @@ class PdfReaderView(
 
         override fun computeScroll() {
             if (scroller.computeScrollOffset()) {
-                scrollX = scroller.currX.toFloat()
-                scrollY = scroller.currY.toFloat()
+                panX = scroller.currX.toFloat()
+                panY = scroller.currY.toFloat()
                 clampScroll()
                 updateCurrentPage()
                 requestVisiblePages()
@@ -559,10 +559,10 @@ class PdfReaderView(
             super.onDraw(canvas)
             if (closed || failed || pageTops.isEmpty() || width <= 0 || height <= 0) return
             val vis = visiblePageRange()
-            val left = sideMargin * scale - scrollX
+            val left = sideMargin * scale - panX
             val right = left + pageWidthBase * scale
             for (i in vis) {
-                val top = pageTops[i] * scale - scrollY
+                val top = pageTops[i] * scale - panY
                 val bottom = top + pageHeights[i] * scale
                 // Page header label
                 canvas.drawText(
