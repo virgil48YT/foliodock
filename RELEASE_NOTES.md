@@ -1,42 +1,32 @@
-# FolioDock 3.0
+# FolioDock 4.1
 
 ## Download
 
-- **FolioDock-arm64-v8a.apk:** Most modern Android phones.
+- **FolioDock-arm64-v8a.apk:** Most modern 64-bit ARM Android phones.
 - **FolioDock-x86_64.apk:** Compatible Intel devices and Android emulators.
-- **SHA256SUMS.txt:** Checksums for this CI build.
+- **SHA256SUMS.txt:** SHA-256 checksums for this build.
 
-These are direct APK assets, not Actions ZIP archives. Android 8.0+ is required.
+Direct `.apk` assets (not ZIP archives). Requires **Android 8.0+**.
 
-## What's new
+## What's new in 4.1
 
-- Optional storage-access prompt and device-wide discovery of supported documents in accessible shared-storage folders and mounted volumes.
-- Background scan with Stop, persistent local index, and no uploading or modification of originals.
-- Cleaner AMOLED homepage with black/white styling and no purple.
-- Specific PDF, DOCX, PPTX, XLSX and other file-format chips, plus Word, Excel, and PowerPoint family filters.
-- Visible previous/next arrows and slide selection for multi-slide PowerPoint decks.
-- Larger adaptive launcher icon, without the old nested tile; themed-icon support on Android 13+.
+- **Redesigned UI & Themes:** Grouped-card menus, full **Settings** tab, crisp line icons, colored folded-corner file badges, and **App theme** switching between **Default** (pure `#000000` AMOLED) and **Liquid Glass**.
+- **Interactive Floating Liquid Glass Dock:** Translucent rounded capsule with a smooth press-hold-and-drag glass lens that slides between **Files**, **Scan**, **Recent**, and **Settings** with subtle haptics and spring snap-back.
+- **Fixed Navigation Alignment:** Centered icons and labels cleanly in both themes.
+- **Multi-Page PDF Reader:** Rebuilt with exact viewport-based lazy rendering, 6-page LRU cache, **pinch-to-zoom (up to 5×)**, double-tap zoom, fling scrolling, bottom page bar (`‹ Page X of Y ▾ ›`), jump-to-page chooser, and **Print PDF**.
+- **Bookmarks & Continue Reading:** Bookmark any page/slide/sheet inside a document and jump right back in from the **Continue reading** card on **Files**.
+- **Android 12+ Frosted Blur:** Real hardware `RenderEffect` blur behind modal sheets when **Liquid Glass** is enabled.
+- **Share Page as PNG:** Export the current PDF page or Office view as an image from the Reader 3-dot menu.
+- **Library & Reader Upgrades:** Sort options (`Recent`, `Name`, `Size`, `Type`), **Pin to top** (`★`), live scan progress, 250 MB auto-trimmed preview cache + manual cleanup, rendered **Markdown** toggle, reading position memory, fullscreen tap toggle, **Keep screen on**, **Document info**, and **Check for updates** link (zero `INTERNET` permission).
 
 ## Update without uninstalling
 
-Install this APK over your existing release-signed FolioDock. The package ID and signing key are unchanged, and the internal Android version code is higher than the previous preview. Preferences and private files remain in place.
+Install this APK directly over your existing release-signed FolioDock. The package ID (`app.foliodock`) and signing key are unchanged, and the internal version code is higher (`41xxxx`). Your imported copies, pins, bookmarks, reading positions, preferences, and index are preserved.
 
-The app's visible version and GitHub release are both labeled 3.0. Android also sees a higher internal version code than the previous preview.
+## Privacy & Limits
 
-Only the earliest debug-signed prototype cannot accept a release-key update in place. Back up any app-only copies if you need that one-time migration. Do not uninstall normal release-signed builds before updating.
+- Zero `INTERNET` permission, zero analytics, zero ads, and read-only access to originals.
+- Local index is capped at 50,000 documents; opening is capped at 80 MB per file.
+- Office rendering is read-only and may differ slightly from Microsoft Office on complex layouts.
 
-## Verification
-
-GitHub CI passed tests, Android lint, signed builds, and release-package checks. The downloaded CI ARM64 APK also matched its published checksum and the existing release certificate.
-
-On an Android 11 x86_64 emulator, the 3.0 release build installed over the earlier signed preview without uninstalling and retained app-private data. Storage permission, discovery, index persistence, and PPTX filtering were exercised. A three-slide deck rendered three distinct slide contents; Next, Previous, and the slide chooser were checked. Physical ARM64 devices have not received a runtime pass.
-
-See [the detailed QA record](https://github.com/virgil48YT/foliodock/blob/main/docs/ANDROID_QA.md) for scope and screenshots.
-
-## Limits
-
-Scanning cannot access other apps' protected folders, unmounted volumes, or cloud-only providers. The local index is capped at 50,000 supported documents with an explicit limit message, and opening remains limited to 80 MB per file. Documents are read-only; complex Office formatting can differ from Microsoft Office.
-
-Release signing does not guarantee removal of Play Protect warnings. Do not bypass an explicit harmful-app warning.
-
-See [the full changelog](https://github.com/virgil48YT/foliodock/blob/main/CHANGELOG.md) and [README](https://github.com/virgil48YT/foliodock#readme) for permissions, compatibility, source provenance, and licenses.
+See the full [CHANGELOG.md](https://github.com/virgil48YT/foliodock/blob/main/CHANGELOG.md) and [README.md](https://github.com/virgil48YT/foliodock#readme) for details.
