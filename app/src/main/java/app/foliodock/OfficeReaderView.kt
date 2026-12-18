@@ -20,6 +20,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import org.libreoffice.kit.Document
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.ln
 import kotlin.math.max
@@ -36,6 +37,9 @@ import kotlin.math.roundToInt
 class OfficeReaderView(
     private val activity: Activity,
     file: File,
+    private val initialPage: Int = 0,
+    private val onPageChanged: ((Int) -> Unit)? = null,
+    var onToggleChrome: (() -> Unit)? = null,
     private val onFailure: (String) -> Unit
 ) : FrameLayout(activity), AutoCloseable {
     private val density = resources.displayMetrics.density
@@ -56,6 +60,10 @@ class OfficeReaderView(
     private var ready = false
     private var nightMode = false
     private var pageLoading = true
+    private var previousWidth = 0L
+    private var previousHeight = 0L
+    private var previousScale = 0.0
+    private var chromeVisible = true
     private val pending = mutableSetOf<OfficeTileKey>()
     private data class Cached(val tile: OfficeTile, val bitmap: Bitmap)
     private val cache = LinkedHashMap<OfficeTileKey, Cached>(32, 0.75f, true)
@@ -104,7 +112,8 @@ class OfficeReaderView(
                 onSuccess = { (_, documentInfo) ->
                     info = documentInfo
                     configureSlideNavigation()
-                    selectPage(0)
+                    val start = initialPage.coerceIn(0, (documentInfo.count - 1).coerceAtLeast(0))
+                    selectPage(start)
                 },
                 onFailure = { fail(it.message ?: "Unable to open the document.") }
             )
@@ -128,8 +137,13 @@ class OfficeReaderView(
         foreground = attributes.getDrawable(0)
         attributes.recycle()
     }
+    private fun partLabel(): String = when (info?.type) {
+        Document.DOCTYPE_SPREADSHEET -> "Sheet"
+        Document.DOCTYPE_PRESENTATION -> "Slide"
+        else -> "Page"
+    }
     private fun configureSlideNavigation() {
-        val visible = info?.type == Document.DOCTYPE_PRESENTATION && pageCount > 1
+        val visible = chromeVisible && pageCount > 1
         slideNavigation.visibility = if (visible) View.VISIBLE else View.GONE
         val bottom = if (visible) dp(48) else 0
         (surface.layoutParams as LayoutParams).apply { bottomMargin = bottom; surface.layoutParams = this }
@@ -137,11 +151,18 @@ class OfficeReaderView(
         updateSlideNavigation()
     }
     private fun updateSlideNavigation() {
+        val kind = partLabel()
         previousSlide.isEnabled = !closed && !failed && !pageLoading && pageIndex > 0
+        previousSlide.contentDescription = "Previous ${kind.lowercase()}"
         nextSlide.isEnabled = !closed && !failed && !pageLoading && pageIndex + 1 < pageCount
+        nextSlide.contentDescription = "Next ${kind.lowercase()}"
         slideCounter.isEnabled = !closed && !failed && !pageLoading
-        slideCounter.text = "Slide ${pageIndex + 1} of $pageCount  ▾"
-        slideCounter.contentDescription = "Slide ${pageIndex + 1} of $pageCount. Choose a slide."
+        slideCounter.text = "$kind ${pageIndex + 1} of $pageCount  ▾"
+        slideCounter.contentDescription = "$kind ${pageIndex + 1} of $pageCount. Choose a ${kind.lowercase()}."
+    }
+    fun setChromeVisible(visible: Boolean) {
+        chromeVisible = visible
+        configureSlideNavigation()
     }
 
     fun nextPage() { if (!pageLoading && pageIndex + 1 < pageCount) selectPage(pageIndex + 1) }
@@ -178,8 +199,14 @@ class OfficeReaderView(
     private fun selectPage(index: Int) {
         val handle = session ?: return
         if (closed || index !in 0 until pageCount) return
+        page?.let {
+            previousWidth = it.width
+            previousHeight = it.height
+            previousScale = scale
+        }
         pageIndex = index
         pageLoading = true
+        onPageChanged?.invoke(index)
         updateSlideNavigation()
         page = null
         positioned = false
@@ -210,7 +237,10 @@ class OfficeReaderView(
     private fun positionInitially() {
         val geometry = page ?: return
         if (width <= 0 || height <= 0) return
-        scale = if (info?.type == 1) baseScale else ((width - margin * 2).coerceAtLeast(1.0) / geometry.width)
+        val sameDimensions = previousScale > 0.0 && previousWidth == geometry.width && previousHeight == geometry.height
+        scale = if (sameDimensions) previousScale
+            else if (info?.type == 1) baseScale
+            else ((width - margin * 2).coerceAtLeast(1.0) / geometry.width)
         offsetX = margin
         offsetY = margin
         positioned = true
@@ -305,7 +335,23 @@ class OfficeReaderView(
                 else zoom(2.0, e.x, e.y)
                 return true
             }
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean { performClick(); return true }
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                val geometry = page ?: return false
+                if (!pinch.isInProgress && pageCount > 1 && info?.type != Document.DOCTYPE_SPREADSHEET) {
+                    val fit = ((width - margin * 2).coerceAtLeast(1.0) / geometry.width)
+                    val atFit = scale <= fit * 1.15
+                    if (atFit && abs(velocityX) > dp(700) && abs(velocityX) > abs(velocityY) * 1.8f) {
+                        if (velocityX < 0) nextPage() else previousPage()
+                        return true
+                    }
+                }
+                return false
+            }
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                onToggleChrome?.invoke()
+                performClick()
+                return true
+            }
         })
         init { isFocusable = true; isClickable = true; setBackgroundColor(Color.BLACK) }
         fun updateNightMode() {

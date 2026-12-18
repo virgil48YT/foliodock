@@ -1,5 +1,12 @@
 package app.foliodock
 
+enum class LibrarySort(val label: String) {
+    RECENT("Recent"),
+    NAME("Name (A–Z)"),
+    SIZE("Size (largest)"),
+    TYPE("File type")
+}
+
 /** Explicit format chips plus familiar Office-family shortcuts. */
 object LibraryFilters {
     val labels = listOf("All", "PDF", "DOCX", "PPTX", "XLSX", "Word", "Excel", "PowerPoint",

@@ -21,11 +21,16 @@ object StorageScanner {
     fun supports(name: String) = OfficeFormats.supports(name) ||
         name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in setOf("pdf", "txt", "md", "csv", "tsv")
 
-    fun scan(roots: List<File>, cancelled: () -> Boolean = { false }): Result {
+    fun scan(
+        roots: List<File>,
+        cancelled: () -> Boolean = { false },
+        onProgress: ((inspected: Long, found: Int) -> Unit)? = null
+    ): Result {
         val found = ArrayList<DeviceDocument>()
         val seen = HashSet<String>()
         var inspected = 0L
         var skipped = 0
+        var lastProgress = 0L
         for (root in roots) {
             val base = try { root.canonicalFile } catch (_: IOException) { skipped++; continue }
             val stack = ArrayDeque<File>()
@@ -51,8 +56,17 @@ object StorageScanner {
                                 inspected++
                                 if (supports(file.name) && file.canRead()) {
                                     found.add(DeviceDocument(file.absolutePath, file.length(), file.lastModified()))
-                                    if (found.size >= MAX_DOCUMENTS)
+                                    if (found.size >= MAX_DOCUMENTS) {
+                                        onProgress?.invoke(inspected, found.size)
                                         return Result(found, inspected, skipped, false, true)
+                                    }
+                                }
+                                if (onProgress != null && inspected % 200L == 0L) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastProgress >= 200L) {
+                                        lastProgress = now
+                                        onProgress.invoke(inspected, found.size)
+                                    }
                                 }
                             }
                         }

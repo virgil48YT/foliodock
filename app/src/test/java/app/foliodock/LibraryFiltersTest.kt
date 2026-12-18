@@ -22,4 +22,9 @@ class LibraryFiltersTest {
         assertFalse(LibraryFilters.matches("CSV", "table.tsv"))
         assertFalse(LibraryFilters.labels.contains("Office"))
     }
+    @Test fun sortOptionsHaveDistinctLabels() {
+        val labels = LibrarySort.values().map { it.label }
+        assertEquals(4, labels.toSet().size)
+        assertEquals(LibrarySort.RECENT, LibrarySort.values().first())
+    }
 }

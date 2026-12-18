@@ -11,7 +11,15 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.storage.StorageManager
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.content.pm.PackageManager
@@ -23,8 +31,13 @@ import android.text.style.BackgroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.widget.*
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.text.DateFormat
+import java.util.Date
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -35,14 +48,20 @@ class MainActivity : Activity() {
     private val muted = Color.rgb(155, 155, 155)
     private val paper = Color.BLACK
     private val worker = Executors.newSingleThreadExecutor()
+    private val uiHandler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("library", MODE_PRIVATE) }
     private val directory by lazy { File(filesDir, "documents").apply { mkdirs() } }
     private lateinit var root: LinearLayout
+    private var readerHeaderView: View? = null
+    private var chromeVisible = true
     private var pdf: PdfReaderView? = null
     private var office: OfficeReaderView? = null
     private var nightPages = false
+    private var keepScreenOn = false
+    private var renderMarkdown = true
     private var currentFile: File? = null
     private var currentName = ""
+    private var currentTextOnly = false
     private var document: ParsedDocument? = null
     private var sectionIndex = 0
     private var rowStart = 0
@@ -56,24 +75,36 @@ class MainActivity : Activity() {
     private var textSizeSp = 17f
     private var token = 0
     private var libraryFilter = "All"
+    private var librarySort = LibrarySort.RECENT
     private var librarySearch = ""
+    private var cachedCopies = emptyList<LibraryEntry>()
     private var deviceDocuments = emptyList<DeviceDocument>()
     private var scanRunning = false
     private var libraryVisible = false
     private var scanStatus = "Scan storage to find documents on this device."
+    private var scanStatusView: TextView? = null
+    private var searchRunnable: Runnable? = null
     private val cancelScan = AtomicBoolean(false)
     private val indexFile by lazy { File(filesDir, "device-documents.index") }
-    private data class LibraryEntry(val file: File, val name: String, val size: Long, val time: Long, val device: Boolean)
+    private data class LibraryEntry(val file: File, val name: String, val size: Long, val time: Long, val device: Boolean) {
+        val pinKey: String get() = if (device) "pin_dev_${file.absolutePath.hashCode()}" else "pin_${file.name}"
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         nightPages = prefs.getBoolean("night_pages", false)
+        keepScreenOn = prefs.getBoolean("keep_screen_on", false)
+        renderMarkdown = prefs.getBoolean("render_markdown", true)
+        librarySort = LibrarySort.values().getOrNull(prefs.getInt("library_sort", 0)) ?: LibrarySort.RECENT
+        applyKeepScreenOn()
         showLibrary()
         val initialToken = token
         worker.execute {
             val saved = try { DeviceIndex.read(indexFile) } catch (_: Exception) { emptyList() }
+            val copies = loadImportedCopies()
             runOnUiThread {
                 if (!isDestroyed) {
                     deviceDocuments = saved
+                    cachedCopies = copies
                     if (saved.isNotEmpty()) scanStatus = "${saved.size} device documents indexed. Tap Scan to refresh."
                     if (token == initialToken) showLibrary()
                 }
@@ -83,13 +114,89 @@ class MainActivity : Activity() {
         if (uri != null) importDocument(uri)
         else savedInstanceState?.getString("file")?.let { file ->
             val f = File(directory, file)
-            if (f.isFile && f.canonicalFile.parentFile == directory.canonicalFile) open(f)
+            if (f.isFile && f.canonicalFile.parentFile == directory.canonicalFile) {
+                val restoreTextOnly = savedInstanceState.getBoolean("textOnly", false)
+                val restoreSection = savedInstanceState.getInt("sectionIndex", 0)
+                val restoreRow = savedInstanceState.getInt("rowStart", 0)
+                val restoreQuery = savedInstanceState.getString("query", "") ?: ""
+                open(f, textOnly = restoreTextOnly, restoreSection = restoreSection, restoreRow = restoreRow, restoreQuery = restoreQuery)
+            }
         }
         if (savedInstanceState == null && uri == null && !prefs.getBoolean("storage_explained", false)) {
             window.decorView.post {
                 if (!isFinishing && !isDestroyed) explainStorage()
             }
         }
+    }
+    private fun loadImportedCopies(): List<LibraryEntry> =
+        directory.listFiles()?.filter {
+            it.isFile && !it.name.endsWith(".part") && !it.name.startsWith("scan-")
+        }?.map {
+            LibraryEntry(it, prefs.getString("name_${it.name}", it.name) ?: it.name,
+                it.length(), prefs.getLong("time_${it.name}", it.lastModified()), false)
+        } ?: emptyList()
+    private fun refreshCopiesAsync(onDone: (() -> Unit)? = null) {
+        worker.execute {
+            val copies = loadImportedCopies()
+            runOnUiThread {
+                if (!isDestroyed) {
+                    cachedCopies = copies
+                    onDone?.invoke()
+                }
+            }
+        }
+    }
+    private fun applyKeepScreenOn() {
+        if (keepScreenOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    private fun isPinned(entry: LibraryEntry) = prefs.getBoolean(entry.pinKey, false)
+    private fun togglePinned(entry: LibraryEntry) {
+        val next = !isPinned(entry)
+        prefs.edit().putBoolean(entry.pinKey, next).apply()
+        toast(if (next) "Pinned to top." else "Unpinned.")
+    }
+    private fun savedPosition(file: File): Int = prefs.getInt("pos_${file.name}", 0).coerceAtLeast(0)
+    private fun savePosition(file: File, page: Int) {
+        if (page >= 0) prefs.edit().putInt("pos_${file.name}", page).apply()
+    }
+    private fun trimPreviewCache() {
+        val maxBytes = 250L * 1024 * 1024
+        val previews = directory.listFiles()?.filter { it.isFile && it.name.startsWith("scan-") }
+            ?.sortedBy { it.lastModified() }?.toMutableList() ?: return
+        var total = previews.sumOf { it.length() }
+        while (total > maxBytes && previews.isNotEmpty()) {
+            val oldest = previews.removeAt(0)
+            if (oldest.absolutePath == currentFile?.absolutePath) continue
+            val len = oldest.length()
+            if (oldest.delete()) total -= len
+        }
+    }
+    private fun clearPreviewCache() {
+        worker.execute {
+            var count = 0
+            var bytes = 0L
+            directory.listFiles()?.filter { it.isFile && it.name.startsWith("scan-") }?.forEach { f ->
+                val len = f.length()
+                if (f.delete()) {
+                    prefs.edit().remove("name_${f.name}").remove("time_${f.name}").remove("pos_${f.name}").apply()
+                    count++
+                    bytes += len
+                }
+            }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    toast(if (count == 0) "Preview cache is already empty."
+                        else "Cleared $count cached previews (${formatSize(bytes)}). Originals unchanged.")
+                }
+            }
+        }
+    }
+    private fun toggleChrome() {
+        chromeVisible = !chromeVisible
+        readerHeaderView?.visibility = if (chromeVisible) View.VISIBLE else View.GONE
+        pdf?.setChromeVisible(chromeVisible)
+        office?.setChromeVisible(chromeVisible)
     }
     override fun onResume() {
         super.onResume()
@@ -105,7 +212,13 @@ class MainActivity : Activity() {
         if (intent.action == Intent.ACTION_VIEW) intent.data?.let { importDocument(it) }
     }
     override fun onSaveInstanceState(outState: Bundle) {
-        currentFile?.let { outState.putString("file", it.name) }
+        currentFile?.let {
+            outState.putString("file", it.name)
+            outState.putBoolean("textOnly", currentTextOnly)
+            outState.putInt("sectionIndex", sectionIndex)
+            outState.putInt("rowStart", rowStart)
+            outState.putString("query", query)
+        }
         super.onSaveInstanceState(outState)
     }
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
@@ -136,6 +249,8 @@ class MainActivity : Activity() {
     }
     private fun newScreen() {
         libraryVisible = false
+        scanStatusView = null
+        readerHeaderView = null
         pdf?.close(); pdf = null
         office?.close(); office = null
         root = column().apply { setBackgroundColor(paper) }
@@ -177,42 +292,50 @@ class MainActivity : Activity() {
         content.add(search, height = dp(48))
         val filterScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val filters = row().apply { setPadding(0, dp(10), 0, dp(10)) }
-        LibraryFilters.labels.forEach { filter ->
-            filters.addView(button(filter, libraryFilter == filter) {
-                libraryFilter = filter
-                showLibrary()
-            }.apply {
-                minWidth = dp(64)
-                setPadding(dp(16), 0, dp(16), 0)
-                if (libraryFilter != filter) background = outlined()
-            }, LinearLayout.LayoutParams(-2, dp(48)).apply { setMargins(0, 0, dp(8), 0) })
+        val chipButtons = mutableMapOf<String, Button>()
+        fun styleChips() {
+            chipButtons.forEach { (label, btn) ->
+                val selected = libraryFilter == label
+                btn.setTextColor(if (selected) Color.BLACK else ink)
+                btn.background = if (selected) round(Color.WHITE, 12) else outlined()
+            }
         }
-        filterScroll.addView(filters)
-        filterScroll.post {
-            val index = LibraryFilters.labels.indexOf(libraryFilter)
-            if (index >= 0) filterScroll.scrollTo((filters.getChildAt(index).left - dp(8)).coerceAtLeast(0), 0)
-        }
-        content.add(filterScroll)
-        content.add(label("Your documents", 21f, ink, true).apply { setPadding(dp(2), dp(4), 0, dp(4)) })
-        content.add(label(scanStatus, 12f, muted).apply { setPadding(dp(4), dp(4), dp(4), dp(8)) })
+        val titleRow = row()
+        titleRow.addView(label("Your documents", 21f, ink, true).apply { setPadding(dp(2), dp(4), 0, dp(4)) }, LinearLayout.LayoutParams(0, -2, 1f))
+        val sortButton = button("⇅ ${librarySort.label}") {
+            AlertDialog.Builder(this).setTitle("Sort documents")
+                .setSingleChoiceItems(LibrarySort.values().map { it.label }.toTypedArray(), librarySort.ordinal) { dialog, idx ->
+                    librarySort = LibrarySort.values()[idx]
+                    prefs.edit().putInt("library_sort", librarySort.ordinal).apply()
+                    dialog.dismiss()
+                    showLibrary()
+                }.setNegativeButton("Close", null).show()
+        }.apply { textSize = 12f; setPadding(dp(10), 0, dp(10), 0) }
+        titleRow.add(sortButton, -2, dp(40))
+        content.add(titleRow)
+        val statusView = label(scanStatus, 12f, muted).apply { setPadding(dp(4), dp(4), dp(4), dp(8)) }
+        scanStatusView = statusView
+        content.add(statusView)
         val list = column()
         content.add(list)
         var displayed = 100
         fun refresh() {
             list.removeAllViews()
-            val copies = directory.listFiles()?.filter {
-                it.isFile && !it.name.endsWith(".part") && !it.name.startsWith("scan-")
-            }?.map {
-                LibraryEntry(it, prefs.getString("name_${it.name}", it.name) ?: it.name,
-                    it.length(), prefs.getLong("time_${it.name}", it.lastModified()), false)
-            } ?: emptyList()
             val accessible = if (hasStorageAccess()) deviceDocuments else emptyList()
-            val files = (copies + accessible.map {
+            val combined = cachedCopies + accessible.map {
                 LibraryEntry(File(it.path), it.name, it.size, it.modified, true)
-            }).sortedByDescending { it.time }
+            }
+            val comparator: Comparator<LibraryEntry> = when (librarySort) {
+                LibrarySort.RECENT -> compareByDescending { it.time }
+                LibrarySort.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                LibrarySort.SIZE -> compareByDescending { it.size }
+                LibrarySort.TYPE -> compareBy<LibraryEntry> { DocumentParser.extension(it.name) }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            }
+            val files = combined.sortedWith(compareByDescending<LibraryEntry> { isPinned(it) }.then(comparator))
+            val q = search.text.toString()
             val filtered = files.filter { f ->
-                val name = f.name
-                name.contains(search.text.toString(), true) && LibraryFilters.matches(libraryFilter, name)
+                (q.isBlank() || f.name.contains(q, true)) && LibraryFilters.matches(libraryFilter, f.name)
             }
             if (filtered.isEmpty()) {
                 val empty = column().apply { background = outlined(); setPadding(dp(18), dp(22), dp(18), dp(22)) }
@@ -222,6 +345,7 @@ class MainActivity : Activity() {
             }
             filtered.take(displayed).forEach { f ->
                 val name = f.name
+                val pinned = isPinned(f)
                 val card = row().apply { background = outlined(); setPadding(dp(12), dp(10), dp(10), dp(10)); isClickable = true; isFocusable = true }
                 val ext = DocumentParser.extension(name).uppercase().ifBlank { "FILE" }
                 card.add(label(ext.take(5), 10f, Color.WHITE, true).apply {
@@ -229,16 +353,25 @@ class MainActivity : Activity() {
                     contentDescription = "$ext file"
                 }, dp(44), dp(48))
                 val info = column().apply { setPadding(dp(12), 0, dp(6), 0) }
-                info.add(label(name, 15f, ink, true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+                val displayName = if (pinned) "★ $name" else name
+                info.add(label(displayName, 15f, ink, true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
                 info.add(label("${formatSize(f.size)}  ·  ${if (f.device) f.file.parentFile?.name ?: "Shared storage" else "Imported copy"}", 12f, muted)
                     .apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
                 card.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
                 card.add(label("›", 29f, muted), dp(22))
                 card.setOnClickListener { if (f.device) openDeviceFile(f.file) else open(f.file) }
                 card.setOnLongClickListener {
-                    if (f.device) AlertDialog.Builder(this).setTitle(name).setMessage(f.file.path)
-                        .setPositiveButton("Open") { _, _ -> openDeviceFile(f.file) }.setNegativeButton("Close", null).show()
-                    else libraryMenu(f.file, name)
+                    if (f.device) {
+                        val pinLabel = if (isPinned(f)) "Unpin" else "Pin to top"
+                        AlertDialog.Builder(this).setTitle(name)
+                            .setItems(arrayOf("Open", pinLabel, "File path")) { _, which ->
+                                when (which) {
+                                    0 -> openDeviceFile(f.file)
+                                    1 -> { togglePinned(f); refresh() }
+                                    2 -> error(name, f.file.path)
+                                }
+                            }.show()
+                    } else libraryMenu(f, ::refresh)
                     true
                 }
                 list.add(card, margin = 3)
@@ -247,9 +380,36 @@ class MainActivity : Activity() {
                 displayed += 100; refresh()
             })
         }
-        search.addTextChangedListener(watcher { librarySearch = search.text.toString(); displayed = 100; refresh() })
+        LibraryFilters.labels.forEach { filter ->
+            val chip = button(filter, libraryFilter == filter) {
+                libraryFilter = filter
+                displayed = 100
+                styleChips()
+                refresh()
+            }.apply {
+                minWidth = dp(64)
+                setPadding(dp(16), 0, dp(16), 0)
+                if (libraryFilter != filter) background = outlined()
+            }
+            chipButtons[filter] = chip
+            filters.addView(chip, LinearLayout.LayoutParams(-2, dp(48)).apply { setMargins(0, 0, dp(8), 0) })
+        }
+        filterScroll.addView(filters)
+        filterScroll.post {
+            val index = LibraryFilters.labels.indexOf(libraryFilter)
+            if (index >= 0) filterScroll.scrollTo((filters.getChildAt(index).left - dp(8)).coerceAtLeast(0), 0)
+        }
+        content.addView(filterScroll, 1, LinearLayout.LayoutParams(-1, -2))
+        search.addTextChangedListener(watcher {
+            librarySearch = search.text.toString()
+            displayed = 100
+            searchRunnable?.let { uiHandler.removeCallbacks(it) }
+            val task = Runnable { if (!isDestroyed && libraryVisible) refresh() }
+            searchRunnable = task
+            uiHandler.postDelayed(task, 150L)
+        })
         refresh()
-        content.add(label("Long-press for file details. Imported copies can be shared or removed.", 12f, muted), margin = 10)
+        content.add(label("Long-press to pin, share, or view details. Imported copies can be removed.", 12f, muted), margin = 10)
     }
     private fun hasStorageAccess(): Boolean = if (Build.VERSION.SDK_INT >= 30)
         Environment.isExternalStorageManager()
@@ -304,7 +464,15 @@ class MainActivity : Activity() {
         if (libraryVisible) showLibrary()
         worker.execute {
             try {
-                val result = StorageScanner.scan(roots) { cancelScan.get() || isDestroyed }
+                val result = StorageScanner.scan(roots, { cancelScan.get() || isDestroyed }) { inspected, foundCount ->
+                    val status = "Scanning… $foundCount documents · $inspected files checked"
+                    runOnUiThread {
+                        if (!isDestroyed && scanRunning) {
+                            scanStatus = status
+                            if (libraryVisible) scanStatusView?.text = status
+                        }
+                    }
+                }
                 if (!result.cancelled) DeviceIndex.write(indexFile, result.documents)
                 runOnUiThread {
                     if (!isDestroyed) {
@@ -330,10 +498,11 @@ class MainActivity : Activity() {
     }
     private fun libraryOptions() {
         AlertDialog.Builder(this).setTitle("Library options")
-            .setItems(arrayOf("Storage access / scan", "Clear device index", "About FolioDock")) { _, which ->
+            .setItems(arrayOf("Storage access / scan", "Clear preview cache", "Clear device index", "About FolioDock")) { _, which ->
                 when (which) {
                     0 -> explainStorage()
-                    1 -> {
+                    1 -> clearPreviewCache()
+                    2 -> {
                         if (scanRunning) { toast("Stop the scan before clearing the index."); return@setItems }
                         indexFile.delete(); deviceDocuments = emptyList(); scanStatus = "Device index cleared. Originals are unchanged."
                         showLibrary()
@@ -375,6 +544,7 @@ class MainActivity : Activity() {
                 }
                 check(partial.renameTo(destination)) { "Could not prepare the private preview copy." }
                 prefs.edit().putString("name_${destination.name}", source.name).apply()
+                trimPreviewCache()
                 runOnUiThread { if (!isDestroyed && expected == token) open(destination) }
             } catch (failure: Exception) {
                 partial?.delete()
@@ -438,32 +608,61 @@ class MainActivity : Activity() {
                 } ?: error("The selected document could not be read.")
                 require(partial.renameTo(file)) { "Could not save the document." }
                 prefs.edit().putString("name_${file.name}", name).putLong("time_${file.name}", System.currentTimeMillis()).apply()
-                runOnUiThread { if (!isDestroyed && expected == token) open(file) }
+                val copies = loadImportedCopies()
+                runOnUiThread {
+                    if (!isDestroyed) cachedCopies = copies
+                    if (!isDestroyed && expected == token) open(file)
+                }
             } catch (e: Exception) {
                 partial?.delete()
                 runOnUiThread { if (!isDestroyed && expected == token) { showLibrary(); error("Could not import document", e.message ?: "Please try another file.") } }
             }
         }
     }
-    private fun open(file: File, textOnly: Boolean = false, searchAfter: Boolean = false) {
+    private fun open(
+        file: File,
+        textOnly: Boolean = false,
+        searchAfter: Boolean = false,
+        restoreSection: Int? = null,
+        restoreRow: Int? = null,
+        restoreQuery: String = ""
+    ) {
         token++
         val expected = token
         currentFile = file
+        currentTextOnly = textOnly
+        chromeVisible = true
         currentName = prefs.getString("name_${file.name}", file.name) ?: file.name
         val originalName = currentName
         prefs.edit().putLong("time_${file.name}", System.currentTimeMillis()).apply()
-        sectionIndex = 0; rowStart = 0; query = ""; searchKey = ""; matches = emptyList(); searchResult = -1
+        val initialPage = savedPosition(file)
+        sectionIndex = restoreSection ?: 0
+        rowStart = restoreRow ?: 0
+        query = restoreQuery
+        searchKey = ""
+        matches = emptyList()
+        searchResult = -1
         document = null
         newScreen()
         readerHeader()
         if (DocumentParser.extension(currentName) == "pdf") {
-            pdf = PdfReaderView(this, file) { message -> error("PDF preview", message) }
+            pdf = PdfReaderView(
+                this, file,
+                initialPage = initialPage,
+                onPageChanged = { page -> savePosition(file, page) },
+                onToggleChrome = { toggleChrome() }
+            ) { message -> error("PDF preview", message) }
             pdf?.setNightMode(nightPages)
             root.addView(pdf, LinearLayout.LayoutParams(-1, 0, 1f))
             return
         }
         if (!textOnly && OfficeFormats.supports(currentName)) {
-            office = OfficeReaderView(this, file) { message ->
+            office = OfficeReaderView(
+                this, file,
+                initialPage = initialPage,
+                onPageChanged = { page -> savePosition(file, page) },
+                onToggleChrome = { toggleChrome() }
+            ) { message ->
                 if (expected == token && !isFinishing && !isDestroyed) {
                     val dialog = AlertDialog.Builder(this).setTitle("Layout preview unavailable")
                         .setMessage("$message\n\nThe original document has not been changed.")
@@ -509,6 +708,7 @@ class MainActivity : Activity() {
     }
     private fun readerHeader() {
         val header = row().apply { setBackgroundColor(Color.BLACK); setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        readerHeaderView = header
         header.add(button("‹") { showLibrary() }.apply { textSize = 30f; contentDescription = "Back to library" }, dp(48), dp(48))
         header.addView(label(currentName, 15f, ink, true).apply {
             setSingleLine(); ellipsize = TextUtils.TruncateAt.MIDDLE; setPadding(dp(4), 0, dp(4), 0)
@@ -541,8 +741,24 @@ class MainActivity : Activity() {
             items += "Full layout" to { open(file) }
         }
         if (pdf != null) {
+            items += "Go to page" to { pdf?.showPageChooser(); Unit }
             items += "Previous page" to { pdf?.previousPage(); Unit }
             items += "Next page" to { pdf?.nextPage(); Unit }
+            items += "Reset zoom" to { pdf?.resetZoom(); Unit }
+            items += "Print PDF" to { printPdf(file, currentName) }
+        }
+        if (DocumentParser.extension(currentName) == "md" && document != null) {
+            items += (if (renderMarkdown) "Raw Markdown source" else "Rendered Markdown") to {
+                renderMarkdown = !renderMarkdown
+                prefs.edit().putBoolean("render_markdown", renderMarkdown).apply()
+                renderSection()
+            }
+        }
+        items += (if (keepScreenOn) "Allow screen sleep" else "Keep screen on") to {
+            keepScreenOn = !keepScreenOn
+            prefs.edit().putBoolean("keep_screen_on", keepScreenOn).apply()
+            applyKeepScreenOn()
+            toast(if (keepScreenOn) "Screen will stay on." else "Default screen sleep restored.")
         }
         val sections = document?.sections.orEmpty()
         if (sections.size > 1) {
@@ -572,6 +788,16 @@ class MainActivity : Activity() {
                 document != null -> document!!.notice
                 else -> "PDF pages retain their original colors. PDF text search and text selection are not available in this viewer."
             })
+        }
+        items += "Document info" to {
+            val modified = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(file.lastModified()))
+            val pagesText = when {
+                pdf != null -> "\nPages: ${pdf?.pageCount ?: 0}"
+                office != null -> "\nPages / parts: ${office?.pageCount ?: 0}"
+                document != null -> "\nSections: ${document?.sections?.size ?: 0}"
+                else -> ""
+            }
+            error("Document info", "Name: $currentName\nSize: ${formatSize(file.length())}\nModified: $modified$pagesText\nFormat: ${DocumentParser.extension(currentName).uppercase()}")
         }
         items += "Share original" to { share(file) }
         items += "Open externally" to { external(file) }
@@ -643,8 +869,10 @@ class MainActivity : Activity() {
             pages.add(button("›") { rowStart += 40; renderSection() }.apply { isEnabled = rowStart + 40 < section.rows.size; contentDescription = "More rows" }, dp(48), dp(48))
             if (section.rows.size > 40) body.add(pages, height = dp(48))
         } else {
+            val useMarkdown = DocumentParser.extension(currentName) == "md" && renderMarkdown && query.isBlank()
             val text = label("", textSizeSp).apply {
-                text = highlighted(section.text.ifBlank { "No readable text in this section." })
+                text = if (useMarkdown) MarkdownFormatter.format(section.text.ifBlank { "No readable text in this section." })
+                    else highlighted(section.text.ifBlank { "No readable text in this section." })
                 setTextIsSelectable(true)
                 setPadding(dp(18), dp(16), dp(18), dp(28))
                 setLineSpacing(dp(4).toFloat(), 1.08f)
@@ -732,24 +960,66 @@ class MainActivity : Activity() {
                 catch (_: Exception) { toast("That app could not open the document.") }
             }.show()
     }
-    private fun libraryMenu(file: File, name: String) {
-        AlertDialog.Builder(this).setTitle(name).setItems(arrayOf("Open", "Share original", "Remove local copy")) { _, which ->
+    private fun printPdf(file: File, jobName: String) {
+        val manager = getSystemService(PrintManager::class.java) ?: return toast("Printing is unavailable on this device.")
+        val adapter = object : PrintDocumentAdapter() {
+            override fun onLayout(
+                oldAttributes: PrintAttributes?, newAttributes: PrintAttributes?,
+                cancellationSignal: android.os.CancellationSignal?,
+                callback: LayoutResultCallback, extras: Bundle?
+            ) {
+                if (cancellationSignal?.isCanceled == true) { callback.onLayoutCancelled(); return }
+                val info = PrintDocumentInfo.Builder(jobName)
+                    .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                    .setPageCount(pdf?.pageCount?.takeIf { it > 0 } ?: PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+                    .build()
+                callback.onLayoutFinished(info, true)
+            }
+            override fun onWrite(
+                pages: Array<out PageRange>?, destination: ParcelFileDescriptor,
+                cancellationSignal: android.os.CancellationSignal?,
+                callback: WriteResultCallback
+            ) {
+                try {
+                    FileInputStream(file).use { input ->
+                        FileOutputStream(destination.fileDescriptor).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    if (cancellationSignal?.isCanceled == true) callback.onWriteCancelled()
+                    else callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                } catch (e: Exception) {
+                    callback.onWriteFailed(e.message ?: "Could not print PDF.")
+                }
+            }
+        }
+        try { manager.print(jobName, adapter, null) } catch (_: Exception) { toast("Could not start print job.") }
+    }
+    private fun libraryMenu(entry: LibraryEntry, onChanged: () -> Unit) {
+        val file = entry.file
+        val name = entry.name
+        val pinLabel = if (isPinned(entry)) "Unpin" else "Pin to top"
+        AlertDialog.Builder(this).setTitle(name).setItems(arrayOf("Open", pinLabel, "Share original", "Remove local copy")) { _, which ->
             when (which) {
                 0 -> open(file)
-                1 -> share(file)
-                2 -> AlertDialog.Builder(this).setTitle("Remove local copy?")
+                1 -> { togglePinned(entry); onChanged() }
+                2 -> share(file)
+                3 -> AlertDialog.Builder(this).setTitle("Remove local copy?")
                     .setMessage("Only FolioDock’s copy is removed. The source document is not changed.")
                     .setNegativeButton("Cancel", null).setPositiveButton("Remove") { _, _ ->
                         if (file.delete()) {
-                            prefs.edit().remove("name_${file.name}").remove("time_${file.name}").apply()
-                            showLibrary()
+                            prefs.edit().remove("name_${file.name}").remove("time_${file.name}").remove("pos_${file.name}").remove(entry.pinKey).apply()
+                            refreshCopiesAsync { onChanged() }
                         } else toast("Could not remove this copy.")
                     }.show()
             }
         }.show()
     }
+    private fun appVersionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "3.0"
+    } catch (_: Exception) { "3.0" }
     private fun about() {
-        AlertDialog.Builder(this).setTitle("FolioDock · 3.0")
+        AlertDialog.Builder(this).setTitle("FolioDock · ${appVersionName()}")
             .setMessage("An offline document reader with AMOLED-black chrome and a compact toolbar.\n\nOffice layout: LibreOffice 26.2.6.3 renders DOC / DOCX, XLS / XLSX, PPT / PPTX, OpenDocument, RTF, and related template formats, including formatting and images. Fonts, advanced charts, and complex documents may differ from Microsoft Office. Read-only; macros are disabled.\n\nPDF: native page rendering. Text / Markdown / CSV / TSV: searchable text and table previews. Optional text preview is available for modern Office files.\n\nNo network permission, tracking, ads, or cloud upload. Android backups are disabled. Imported copies stay on this device; originals remain unchanged.\n\nLibreOffice is MPL-2.0 licensed software. Corresponding engine source, notices, and original build provenance are documented in the repository's THIRD_PARTY_NOTICES.md. FolioDock is not affiliated with The Document Foundation.\n\nLimits: 80 MB import. Only 64-bit ARM and x86 Android devices are supported. Password-protected files require an external app.")
             .setNeutralButton("Licenses") { _, _ -> showLicenses() }
             .setPositiveButton("Close", null).show()
@@ -776,6 +1046,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         token++
         cancelScan.set(true)
+        searchRunnable?.let { uiHandler.removeCallbacks(it) }
         pdf?.close()
         office?.close()
         worker.shutdown()
