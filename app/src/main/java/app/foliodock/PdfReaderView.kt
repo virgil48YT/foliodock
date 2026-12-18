@@ -253,7 +253,7 @@ class PdfReaderView(
         val pageIdx = currentPage
         worker.execute {
             val bmp = try {
-                val r = renderer ?: return@execute post { onResult(null) }
+                val r = renderer ?: run { post { onResult(null) }; return@execute }
                 if (closed || pageIdx !in 0 until totalPages) null
                 else r.openPage(pageIdx).use { p ->
                     val w = p.width.coerceIn(1080, 1800)
