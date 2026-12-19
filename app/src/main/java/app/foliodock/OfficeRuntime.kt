@@ -215,6 +215,98 @@ object OfficeRuntime {
         }
     }
 
+    /**
+     * Render a low-resolution thumbnail for a presentation slide, text page, or drawing part.
+     * Serialized on the single LibreOffice worker thread and restores the previously selected
+     * part in finally so active tile rendering stays unaffected.
+     */
+    fun thumbnail(
+        session: Session,
+        index: Int,
+        maxSize: Int,
+        isCancelled: () -> Boolean,
+        callback: (Bitmap?) -> Unit
+    ) {
+        executor.execute {
+            if (!usable(session) || isCancelled()) {
+                main.post { callback(null) }
+                return@execute
+            }
+            val doc = session.document ?: run { main.post { callback(null) }; return@execute }
+            val info = session.info ?: run { main.post { callback(null) }; return@execute }
+            if (index !in 0 until info.count) {
+                main.post { callback(null) }
+                return@execute
+            }
+            val previousPart = session.selectedPart
+            var bitmap: Bitmap? = null
+            try {
+                val targetPage = if (info.type == Document.DOCTYPE_TEXT) {
+                    if (session.selectedPart != 0) {
+                        doc.setPart(0)
+                        session.selectedPart = 0
+                    }
+                    info.pages[index]
+                } else {
+                    if (info.type == Document.DOCTYPE_PRESENTATION) doc.setPartMode(Document.PART_MODE_SLIDE)
+                    doc.setPart(index)
+                    session.selectedPart = index
+                    geometry(doc, index, info.names[index])
+                }
+                val pageW = targetPage.width.coerceAtLeast(1L)
+                val pageH = targetPage.height.coerceAtLeast(1L)
+                val limit = maxSize.coerceIn(120, 360)
+                val ratio = pageH.toFloat() / pageW.toFloat()
+                val pxW: Int
+                val pxH: Int
+                if (ratio <= 1f) {
+                    pxW = limit
+                    pxH = (limit * ratio).toInt().coerceIn(48, limit)
+                } else {
+                    pxH = limit
+                    pxW = (limit / ratio).toInt().coerceIn(48, limit)
+                }
+                val bytes = pxW * pxH * 4
+                var buffer = pixels
+                if (buffer == null || buffer.capacity() < bytes) {
+                    buffer = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder())
+                    pixels = buffer
+                }
+                buffer.clear()
+                buffer.limit(bytes)
+                val twipW = pageW.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val twipH = pageH.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                doc.setClientZoom(pxW, pxH, twipW, twipH)
+                doc.paintTile(buffer, pxW, pxH, targetPage.x.toInt(), targetPage.y.toInt(), twipW, twipH)
+                buffer.position(0)
+                bitmap = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
+                bitmap.copyPixelsFromBuffer(buffer)
+                val result = bitmap
+                bitmap = null
+                main.post {
+                    if (session.closed || isCancelled()) {
+                        result.recycle()
+                        callback(null)
+                    } else {
+                        callback(result)
+                    }
+                }
+            } catch (_: Throwable) {
+                bitmap?.recycle()
+                main.post { callback(null) }
+            } finally {
+                if (usable(session) && previousPart >= 0 && session.selectedPart != previousPart) {
+                    try {
+                        if (info.type == Document.DOCTYPE_PRESENTATION) doc.setPartMode(Document.PART_MODE_SLIDE)
+                        doc.setPart(previousPart)
+                        session.selectedPart = previousPart
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+    }
+
     fun close(session: Session) {
         session.closed = true
         session.wanted = emptySet()

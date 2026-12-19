@@ -1,14 +1,12 @@
 package app.foliodock
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RectF
-import android.content.res.ColorStateList
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
@@ -40,6 +38,9 @@ class OfficeReaderView(
     private val initialPage: Int = 0,
     private val onPageChanged: ((Int) -> Unit)? = null,
     var onToggleChrome: (() -> Unit)? = null,
+    var bookmarkedPages: (() -> Set<Int>)? = null,
+    var blurTarget: View? = null,
+    private val documentTitle: String = "Document",
     private val onFailure: (String) -> Unit
 ) : FrameLayout(activity), AutoCloseable {
     private val density = resources.displayMetrics.density
@@ -68,17 +69,14 @@ class OfficeReaderView(
     private data class Cached(val tile: OfficeTile, val bitmap: Bitmap)
     private val cache = LinkedHashMap<OfficeTileKey, Cached>(32, 0.75f, true)
     private val surface = PageSurface()
-    private val previousSlide = slideControl("‹", "Previous slide") { previousPage() }
-    private val slideCounter = slideControl("", "Choose slide") { showPageChooser() }.apply { textSize = 14f }
-    private val nextSlide = slideControl("›", "Next slide") { nextPage() }
-    private val slideNavigation = LinearLayout(activity).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(Color.BLACK)
+    private val slideNavigation = ReaderNavBar(
+        context = activity,
+        onPrevious = { previousPage() },
+        onCenter = { onNavCenterClick() },
+        onGrid = { showThumbnailGrid() },
+        onNext = { nextPage() }
+    ).apply {
         visibility = View.GONE
-        addView(previousSlide, LinearLayout.LayoutParams(dp(56), dp(48)))
-        addView(slideCounter, LinearLayout.LayoutParams(0, dp(48), 1f))
-        addView(nextSlide, LinearLayout.LayoutParams(dp(56), dp(48)))
     }
     private val loading = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
@@ -104,9 +102,19 @@ class OfficeReaderView(
 
     init {
         setBackgroundColor(Color.BLACK)
+        clipChildren = false
+        clipToPadding = false
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(loading, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(slideNavigation, LayoutParams(LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM))
+        if (AppTheme.isGlass) {
+            val pillW = min(resources.displayMetrics.widthPixels - dp(40), dp(316))
+            addView(slideNavigation, LayoutParams(pillW, dp(50), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(16)
+            })
+            slideNavigation.bindBackdrop(surface)
+        } else {
+            addView(slideNavigation, LayoutParams(LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM))
+        }
         session = OfficeRuntime.open(activity, file) { result ->
             if (!closed) result.fold(
                 onSuccess = { (_, documentInfo) ->
@@ -120,72 +128,129 @@ class OfficeReaderView(
         }
     }
     private fun dp(value: Int) = (value * density).roundToInt()
-    private fun slideControl(label: String, description: String, action: () -> Unit) = TextView(activity).apply {
-        text = label
-        textSize = 28f
-        gravity = Gravity.CENTER
-        setTextColor(ColorStateList(
-            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-            intArrayOf(Color.rgb(80, 80, 80), Color.WHITE)
-        ))
-        contentDescription = description
-        isClickable = true
-        isFocusable = true
-        minHeight = dp(48)
-        setOnClickListener { action() }
-        val attributes = activity.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
-        foreground = attributes.getDrawable(0)
-        attributes.recycle()
-    }
     private fun partLabel(): String = when (info?.type) {
         Document.DOCTYPE_SPREADSHEET -> "Sheet"
         Document.DOCTYPE_PRESENTATION -> "Slide"
         else -> "Page"
     }
+    private fun supportsThumbnails(): Boolean = info?.type != Document.DOCTYPE_SPREADSHEET && pageCount > 1
+    private fun onNavCenterClick() {
+        if (supportsThumbnails()) showThumbnailGrid() else showPageChooser()
+    }
     private fun configureSlideNavigation() {
         val visible = chromeVisible && pageCount > 1
-        slideNavigation.visibility = if (visible) View.VISIBLE else View.GONE
-        val bottom = if (visible) dp(48) else 0
+        slideNavigation.setBarVisible(visible, animate = false)
+        val bottom = if (visible && !AppTheme.isGlass) dp(48) else 0
         (surface.layoutParams as LayoutParams).apply { bottomMargin = bottom; surface.layoutParams = this }
         (loading.layoutParams as LayoutParams).apply { bottomMargin = bottom; loading.layoutParams = this }
         updateSlideNavigation()
+        if (AppTheme.isGlass && visible) slideNavigation.notifyBackdropChanged()
     }
     private fun updateSlideNavigation() {
         val kind = partLabel()
-        previousSlide.isEnabled = !closed && !failed && !pageLoading && pageIndex > 0
-        previousSlide.contentDescription = "Previous ${kind.lowercase()}"
-        nextSlide.isEnabled = !closed && !failed && !pageLoading && pageIndex + 1 < pageCount
-        nextSlide.contentDescription = "Next ${kind.lowercase()}"
-        slideCounter.isEnabled = !closed && !failed && !pageLoading
-        slideCounter.text = "$kind ${pageIndex + 1} of $pageCount  ▾"
-        slideCounter.contentDescription = "$kind ${pageIndex + 1} of $pageCount. Choose a ${kind.lowercase()}."
+        val enabled = !closed && !failed && !pageLoading
+        slideNavigation.update(
+            label = "$kind ${pageIndex + 1} of $pageCount",
+            canPrev = enabled && pageIndex > 0,
+            canNext = enabled && pageIndex + 1 < pageCount,
+            centerEnabled = enabled,
+            showGrid = supportsThumbnails(),
+            prevDescription = "Previous ${kind.lowercase()}",
+            nextDescription = "Next ${kind.lowercase()}",
+            centerDescription = "$kind ${pageIndex + 1} of $pageCount. Choose a ${kind.lowercase()}."
+        )
     }
     fun setChromeVisible(visible: Boolean) {
         chromeVisible = visible
-        configureSlideNavigation()
+        if (pageCount > 1) {
+            slideNavigation.setBarVisible(visible, animate = true)
+            val bottom = if (visible && !AppTheme.isGlass) dp(48) else 0
+            (surface.layoutParams as LayoutParams).apply { bottomMargin = bottom; surface.layoutParams = this }
+            surface.invalidate()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (AppTheme.isGlass && w > 0) {
+            val pillW = min(w - dp(40), dp(316))
+            val lp = slideNavigation.layoutParams as? LayoutParams
+            if (lp != null && lp.width != pillW) {
+                lp.width = pillW
+                slideNavigation.layoutParams = lp
+            }
+        }
     }
 
     fun goToPage(index: Int) { if (!pageLoading && index in 0 until pageCount) selectPage(index) }
     fun nextPage() { if (!pageLoading && pageIndex + 1 < pageCount) selectPage(pageIndex + 1) }
     fun previousPage() { if (!pageLoading && pageIndex > 0) selectPage(pageIndex - 1) }
+    fun showThumbnailGrid() {
+        val data = info ?: return
+        val handle = session ?: return
+        if (closed || pageLoading || activity.isFinishing || pageCount <= 1) return
+        if (data.type == Document.DOCTYPE_SPREADSHEET) {
+            showPageChooser()
+            return
+        }
+        val names = if (data.type == Document.DOCTYPE_TEXT) data.pages.map { it.label } else data.names
+        val curPage = page
+        val ratio = if (curPage != null) {
+            (curPage.height.toFloat() / curPage.width.coerceAtLeast(1L)).coerceIn(0.45f, 1.65f)
+        } else if (data.type == Document.DOCTYPE_PRESENTATION) {
+            0.5625f
+        } else {
+            1.294f
+        }
+        val gridTitle = when (data.type) {
+            Document.DOCTYPE_PRESENTATION -> "Slides"
+            else -> "Pages"
+        }
+        ThumbnailGridSheet.show(
+            activity = activity,
+            title = gridTitle,
+            subtitle = "$documentTitle · ${names.size} ${gridTitle.lowercase()}",
+            labels = names,
+            currentIndex = pageIndex,
+            aspectRatio = ratio,
+            nightMode = nightMode,
+            bookmarked = bookmarkedPages?.invoke() ?: emptySet(),
+            blurTarget = blurTarget ?: this,
+            onShowList = { showPageChooser() },
+            loadThumbnail = { index, isCancelled, callback ->
+                OfficeRuntime.thumbnail(handle, index, 280, isCancelled, callback)
+            },
+            onSelect = { index -> selectPage(index) }
+        )
+    }
     fun showPageChooser() {
         val data = info ?: return
         if (closed || pageLoading || activity.isFinishing) return
         val names = if (data.type == 0) data.pages.map { it.label } else data.names
-        AlertDialog.Builder(activity).setTitle(when (data.type) {
+        val title = when (data.type) {
             Document.DOCTYPE_SPREADSHEET -> "Choose sheet"
             Document.DOCTYPE_PRESENTATION -> "Choose slide"
             else -> "Go to page"
-        })
-            .setSingleChoiceItems(names.toTypedArray(), pageIndex) { dialog, index ->
-                selectPage(index); dialog.dismiss()
-            }.setNegativeButton("Close", null).show()
+        }
+        val items = names.mapIndexed { index, name ->
+            SettingsSheet.Item.Action(
+                icon = IconKind.DETAILS,
+                title = name,
+                checked = (index == pageIndex)
+            ) { selectPage(index) }
+        }
+        SettingsSheet.showSheet(
+            activity, title, "${names.size} items",
+            listOf(SettingsSheet.Group(partLabel() + "s", items)),
+            blurTarget = blurTarget ?: this
+        )
     }
     fun zoomIn() = zoom(1.41421356237, width / 2f, height / 2f)
     fun zoomOut() = zoom(1.0 / 1.41421356237, width / 2f, height / 2f)
     fun setNightMode(enabled: Boolean) {
         nightMode = enabled
         surface.updateNightMode()
+        if (AppTheme.isGlass) slideNavigation.notifyBackdropChanged()
     }
     /** Capture the currently visible rendered Office surface as a Bitmap for PNG sharing. */
     fun captureSnapshot(): Bitmap? {
@@ -205,6 +270,7 @@ class OfficeReaderView(
         positioned = true
         clamp()
         surface.invalidate()
+        if (AppTheme.isGlass) slideNavigation.notifyBackdropChanged()
     }
     private fun selectPage(index: Int) {
         val handle = session ?: return
@@ -267,6 +333,7 @@ class OfficeReaderView(
         scale = next
         clamp()
         surface.invalidate()
+        if (AppTheme.isGlass) slideNavigation.notifyBackdropChanged()
     }
     private fun clamp() {
         val geometry = page ?: return
@@ -335,6 +402,7 @@ class OfficeReaderView(
                     offsetY -= distanceY
                     clamp()
                     invalidate()
+                    if (AppTheme.isGlass) slideNavigation.notifyBackdropChanged()
                 }
                 return true
             }
@@ -432,6 +500,7 @@ class OfficeReaderView(
                                 }
                             }
                             invalidate()
+                            if (AppTheme.isGlass) slideNavigation.notifyBackdropChanged()
                         }, onFailure = { fail(it.message ?: "The Office engine could not render this tile.") })
                     }
                 }
@@ -439,9 +508,10 @@ class OfficeReaderView(
             val zoom = (scale / baseScale * 100).roundToInt()
             val label = "${pageIndex + 1} / ${info?.count ?: 1}  ·  $zoom%"
             val textWidth = textPaint.measureText(label)
-            val right = width - dp(8).toFloat()
-            val bottom = height - dp(8).toFloat()
-            paint.color = Color.BLACK
+            val right = width - dp(10).toFloat()
+            val bOffset = if (AppTheme.isGlass && chromeVisible && pageCount > 1) dp(76) else dp(8)
+            val bottom = height - bOffset.toFloat()
+            paint.color = if (AppTheme.isGlass) Color.argb(180, 14, 16, 22) else Color.BLACK
             canvas.drawRoundRect(RectF(right - textWidth - dp(16), bottom - dp(25), right, bottom), dp(6).toFloat(), dp(6).toFloat(), paint)
             canvas.drawText(label, right - textWidth - dp(8), bottom - dp(8), textPaint)
         }

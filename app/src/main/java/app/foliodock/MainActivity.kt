@@ -5,10 +5,13 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -79,6 +82,7 @@ class MainActivity : Activity() {
     private enum class HomeTab { FILES, RECENT, SETTINGS }
     private var activeTab = HomeTab.FILES
     private var libraryFilter = "All"
+    private var libraryFolder = "All folders"
     private var librarySort = LibrarySort.RECENT
     private var librarySearch = ""
     private var cachedCopies = emptyList<LibraryEntry>()
@@ -98,15 +102,23 @@ class MainActivity : Activity() {
         val pinKey: String get() = if (device) "pin_dev_${file.absolutePath.hashCode()}" else "pin_${file.name}"
     }
 
+    companion object {
+        private const val ACTION_SHORTCUT_RESUME = "app.foliodock.action.RESUME"
+        private const val ACTION_SHORTCUT_RECENT = "app.foliodock.action.RECENT"
+        private const val ACTION_SHORTCUT_OPEN = "app.foliodock.action.OPEN"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppTheme.mode = ThemeMode.fromId(prefs.getString("app_theme", ThemeMode.DEFAULT.id))
+        AppTheme.accent = AccentColor.fromId(prefs.getString("accent_color", AccentColor.BLUE.id))
         nightPages = prefs.getBoolean("night_pages", false)
         keepScreenOn = prefs.getBoolean("keep_screen_on", false)
         renderMarkdown = prefs.getBoolean("render_markdown", true)
         librarySort = LibrarySort.values().getOrNull(prefs.getInt("library_sort", 0)) ?: LibrarySort.RECENT
         applyKeepScreenOn()
         showLibrary()
+        updateAppShortcuts()
         val initialToken = token
         worker.execute {
             val saved = try { DeviceIndex.read(indexFile) } catch (_: Exception) { emptyList() }
@@ -121,7 +133,11 @@ class MainActivity : Activity() {
             }
         }
         val uri = intent.takeIf { it.action == Intent.ACTION_VIEW }?.data
+        val shortcutAction = intent.action?.takeIf {
+            it == ACTION_SHORTCUT_RESUME || it == ACTION_SHORTCUT_RECENT || it == ACTION_SHORTCUT_OPEN
+        }
         if (uri != null) importDocument(uri)
+        else if (shortcutAction != null) handleShortcutAction(shortcutAction)
         else savedInstanceState?.getString("file")?.let { file ->
             val f = File(directory, file)
             if (f.isFile && f.canonicalFile.parentFile == directory.canonicalFile) {
@@ -134,10 +150,61 @@ class MainActivity : Activity() {
                 )
             }
         }
-        if (savedInstanceState == null && uri == null && !prefs.getBoolean("storage_explained", false)) {
+        if (savedInstanceState == null && uri == null && shortcutAction == null && !prefs.getBoolean("storage_explained", false)) {
             window.decorView.post {
                 if (!isFinishing && !isDestroyed) explainStorage()
             }
+        }
+    }
+
+    private fun handleShortcutAction(action: String) {
+        when (action) {
+            ACTION_SHORTCUT_RESUME -> {
+                val lastFile = prefs.getString("last_opened_file", null)?.let { File(directory, it) }
+                if (lastFile != null && lastFile.isFile) open(lastFile)
+                else { activeTab = HomeTab.FILES; showLibrary(); toast("No recent document to resume yet.") }
+            }
+            ACTION_SHORTCUT_RECENT -> {
+                activeTab = HomeTab.RECENT
+                showLibrary()
+            }
+            ACTION_SHORTCUT_OPEN -> {
+                activeTab = HomeTab.FILES
+                showLibrary()
+                window.decorView.post { if (!isFinishing && !isDestroyed) pick() }
+            }
+        }
+    }
+
+    private fun updateAppShortcuts() {
+        try {
+            val sm = getSystemService(ShortcutManager::class.java) ?: return
+            val list = mutableListOf<ShortcutInfo>()
+            val lastFile = prefs.getString("last_opened_file", null)?.let { File(directory, it) }
+            if (lastFile != null && lastFile.isFile) {
+                val lastName = (prefs.getString("name_${lastFile.name}", lastFile.name) ?: lastFile.name).take(26)
+                list += ShortcutInfo.Builder(this, "resume")
+                    .setShortLabel("Resume reading")
+                    .setLongLabel("Resume $lastName")
+                    .setIcon(Icon.createWithResource(this, R.drawable.ic_shortcut_resume))
+                    .setIntent(Intent(this, MainActivity::class.java).apply { action = ACTION_SHORTCUT_RESUME })
+                    .build()
+            }
+            list += ShortcutInfo.Builder(this, "recent")
+                .setShortLabel("Recent")
+                .setLongLabel("Recent documents")
+                .setIcon(Icon.createWithResource(this, R.drawable.ic_shortcut_recent))
+                .setIntent(Intent(this, MainActivity::class.java).apply { action = ACTION_SHORTCUT_RECENT })
+                .build()
+            list += ShortcutInfo.Builder(this, "open")
+                .setShortLabel("Open file")
+                .setLongLabel("Open a document")
+                .setIcon(Icon.createWithResource(this, R.drawable.ic_shortcut_open))
+                .setIntent(Intent(this, MainActivity::class.java).apply { action = ACTION_SHORTCUT_OPEN })
+                .build()
+            sm.dynamicShortcuts = list
+        } catch (_: Exception) {
+            // Safe fallback on OEM launchers that reject shortcut updates
         }
     }
 
@@ -291,7 +358,11 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == Intent.ACTION_VIEW) intent.data?.let { importDocument(it) }
+        when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data?.let { importDocument(it) }
+            ACTION_SHORTCUT_RESUME, ACTION_SHORTCUT_RECENT, ACTION_SHORTCUT_OPEN ->
+                handleShortcutAction(intent.action!!)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -526,6 +597,11 @@ class MainActivity : Activity() {
                     IconKind.PALETTE, "App theme", value = AppTheme.mode.label,
                     subtitle = AppTheme.mode.subtitle, dismissOnClick = false
                 ) { showThemePicker() },
+                SettingsSheet.Item.Action(
+                    IconKind.DROPLET, "Accent color", value = AppTheme.accent.label,
+                    subtitle = "Applied to tabs, switches, highlights, and checks",
+                    swatchColor = AppTheme.accentBlue, dismissOnClick = false
+                ) { showAccentPicker() },
                 SettingsSheet.Item.Toggle(
                     IconKind.MOON, "Night page colors", initial = nightPages,
                     subtitle = "Invert PDF and Office pages for dark reading"
@@ -621,6 +697,32 @@ class MainActivity : Activity() {
             blurTarget = root
         )
     }
+
+    private fun showAccentPicker() {
+        val items = AccentColor.values().map { accent ->
+            val preview = if (AppTheme.isGlass) accent.glassColor else accent.defaultColor
+            SettingsSheet.Item.Action(
+                icon = IconKind.DROPLET,
+                title = accent.label,
+                swatchColor = preview,
+                checked = (accent == AppTheme.accent)
+            ) {
+                AppTheme.hapticTick(root)
+                AppTheme.accent = accent
+                prefs.edit().putString("accent_color", accent.id).apply()
+                if (libraryVisible) showLibrary()
+            }
+        }
+        SettingsSheet.showSheet(
+            this, "Accent color", "Highlight color across tabs, switches & badges",
+            listOf(SettingsSheet.Group("Accent", items)),
+            blurTarget = root
+        )
+    }
+
+    private fun folderLabel(entry: LibraryEntry): String =
+        if (entry.device) entry.file.parentFile?.name?.takeIf { it.isNotBlank() } ?: "Shared storage"
+        else "Imported"
 
     private fun buildFilesTab(parent: FrameLayout, recentOnly: Boolean) {
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false }
@@ -746,7 +848,9 @@ class MainActivity : Activity() {
             }
             val q = search.text.toString()
             val filtered = baseList.filter { f ->
-                (q.isBlank() || f.name.contains(q, true)) && LibraryFilters.matches(libraryFilter, f.name)
+                (q.isBlank() || f.name.contains(q, true)) &&
+                    LibraryFilters.matches(libraryFilter, f.name) &&
+                    (recentOnly || libraryFolder == "All folders" || folderLabel(f) == libraryFolder)
             }
             if (filtered.isEmpty()) {
                 val empty = column().apply {
@@ -843,6 +947,98 @@ class MainActivity : Activity() {
             if (index >= 0) filterScroll.scrollTo((filters.getChildAt(index).left - dp(8)).coerceAtLeast(0), 0)
         }
         content.addView(filterScroll, 1, LinearLayout.LayoutParams(-1, -2))
+
+        // Compact Folder Filter Pills row (shown on Files when 2+ folders exist)
+        if (!recentOnly) {
+            val accessibleFolders = if (hasStorageAccess()) deviceDocuments else emptyList()
+            val folderCounts = linkedMapOf<String, Int>()
+            if (cachedCopies.isNotEmpty()) folderCounts["Imported"] = cachedCopies.size
+            accessibleFolders.forEach { doc ->
+                val parentName = File(doc.path).parentFile?.name?.takeIf { it.isNotBlank() } ?: "Shared storage"
+                folderCounts[parentName] = (folderCounts[parentName] ?: 0) + 1
+            }
+            if (folderCounts.size > 1) {
+                val sortedFolders = listOf("All folders") + folderCounts.entries
+                    .sortedByDescending { it.value }
+                    .take(24)
+                    .map { it.key }
+                if (libraryFolder !in sortedFolders) libraryFolder = "All folders"
+                val folderScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+                val folderRow = row().apply { setPadding(0, 0, 0, dp(10)) }
+                val folderButtons = mutableMapOf<String, Triple<LinearLayout, TextView, LineIconView?>>()
+
+                fun folderPillBg(selected: Boolean): GradientDrawable {
+                    val accent = AppTheme.accentBlue
+                    return GradientDrawable().apply {
+                        cornerRadius = AppTheme.dpf(this@MainActivity, 16f)
+                        if (selected) {
+                            setColor(Color.argb(38, Color.red(accent), Color.green(accent), Color.blue(accent)))
+                            setStroke(dp(1), accent)
+                        } else {
+                            setColor(if (AppTheme.isGlass) Color.argb(18, 255, 255, 255) else Color.rgb(16, 16, 20))
+                            setStroke(dp(1), AppTheme.pillStroke)
+                        }
+                    }
+                }
+
+                fun styleFolderChips() {
+                    folderButtons.forEach { (fname, triple) ->
+                        val (chip, tv, ic) = triple
+                        val sel = libraryFolder == fname
+                        chip.background = folderPillBg(sel)
+                        tv.setTextColor(if (sel) AppTheme.accentBlue else AppTheme.muted)
+                        tv.setTypeface(Typeface.DEFAULT, if (sel) Typeface.BOLD else Typeface.NORMAL)
+                        ic?.setTint(if (sel) AppTheme.accentBlue else AppTheme.muted)
+                    }
+                }
+
+                sortedFolders.forEach { fname ->
+                    val sel = libraryFolder == fname
+                    val count = folderCounts[fname]
+                    val display = if (count != null && fname != "All folders") "$fname · $count" else fname
+                    val chip = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = folderPillBg(sel)
+                        setPadding(dp(11), 0, dp(12), 0)
+                        minimumHeight = dp(31)
+                        isClickable = true
+                        isFocusable = true
+                    }
+                    val ic = if (fname != "All folders") {
+                        LineIconView(
+                            this, IconKind.FOLDER,
+                            color = if (sel) AppTheme.accentBlue else AppTheme.muted,
+                            sizeDp = 14, strokeDp = 1.7f
+                        ).also {
+                            chip.addView(it, LinearLayout.LayoutParams(dp(14), dp(14)).apply { setMargins(0, 0, dp(5), 0) })
+                        }
+                    } else null
+                    val tv = label(display, 12f, if (sel) AppTheme.accentBlue else AppTheme.muted, bold = sel).apply {
+                        setSingleLine()
+                    }
+                    chip.addView(tv)
+                    AppTheme.attachPressEffect(chip)
+                    chip.setOnClickListener {
+                        AppTheme.hapticTick(chip)
+                        libraryFolder = fname
+                        displayed = 100
+                        styleFolderChips()
+                        refresh()
+                    }
+                    folderButtons[fname] = Triple(chip, tv, ic)
+                    folderRow.addView(chip, LinearLayout.LayoutParams(-2, dp(31)).apply { setMargins(0, 0, dp(7), 0) })
+                }
+                folderScroll.addView(folderRow)
+                folderScroll.post {
+                    val idx = sortedFolders.indexOf(libraryFolder)
+                    if (idx >= 0) folderScroll.scrollTo((folderRow.getChildAt(idx).left - dp(8)).coerceAtLeast(0), 0)
+                }
+                content.addView(folderScroll, 2, LinearLayout.LayoutParams(-1, -2))
+            } else {
+                libraryFolder = "All folders"
+            }
+        }
 
         search.addTextChangedListener(watcher {
             librarySearch = search.text.toString()
@@ -991,6 +1187,12 @@ class MainActivity : Activity() {
             SettingsSheet.Group("Appearance", listOf(
                 SettingsSheet.Item.Action(IconKind.PALETTE, "App theme", value = AppTheme.mode.label) {
                     showThemePicker()
+                },
+                SettingsSheet.Item.Action(
+                    IconKind.DROPLET, "Accent color", value = AppTheme.accent.label,
+                    swatchColor = AppTheme.accentBlue
+                ) {
+                    showAccentPicker()
                 },
                 SettingsSheet.Item.Action(IconKind.SETTINGS, "All settings") {
                     activeTab = HomeTab.SETTINGS
@@ -1166,6 +1368,7 @@ class MainActivity : Activity() {
             .putLong("time_${file.name}", System.currentTimeMillis())
             .putString("last_opened_file", file.name)
             .apply()
+        updateAppShortcuts()
         val initialPage = savedPosition(file)
         sectionIndex = restoreSection ?: 0
         rowStart = restoreRow ?: 0
@@ -1181,7 +1384,10 @@ class MainActivity : Activity() {
                 this, file,
                 initialPage = initialPage,
                 onPageChanged = { page -> savePosition(file, page) },
-                onToggleChrome = { toggleChrome() }
+                onToggleChrome = { toggleChrome() },
+                bookmarkedPages = { bookmarksFor(file).toSet() },
+                blurTarget = root,
+                documentTitle = currentName
             ) { message -> error("PDF preview", message) }
             pdf?.setNightMode(nightPages)
             root.addView(pdf, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -1192,7 +1398,10 @@ class MainActivity : Activity() {
                 this, file,
                 initialPage = initialPage,
                 onPageChanged = { page -> savePosition(file, page) },
-                onToggleChrome = { toggleChrome() }
+                onToggleChrome = { toggleChrome() },
+                bookmarkedPages = { bookmarksFor(file).toSet() },
+                blurTarget = root,
+                documentTitle = currentName
             ) { message ->
                 if (expected == token && !isFinishing && !isDestroyed) {
                     val dialog = AlertDialog.Builder(this).setTitle("Layout preview unavailable")
@@ -1346,6 +1555,14 @@ class MainActivity : Activity() {
         }
         if (office != null) {
             val cur = office?.currentPage ?: 1
+            val tot = office?.pageCount ?: 1
+            val ext = DocumentParser.extension(currentName)
+            val isSheet = ext in setOf("xls", "xlsx", "xlsm", "xlt", "xltx", "xltm", "xlsb", "ods", "ots", "fods")
+            if (!isSheet && tot > 1) {
+                navItems += SettingsSheet.Item.Action(IconKind.GRID, "Thumbnail grid", value = "$tot") {
+                    office?.showThumbnailGrid()
+                }
+            }
             navItems += SettingsSheet.Item.Action(IconKind.GO_TO, "Go to page / slide / sheet", value = "Page $cur") {
                 office?.showPageChooser()
             }
@@ -1354,6 +1571,11 @@ class MainActivity : Activity() {
         } else if (pdf != null) {
             val cur = (pdf?.currentPageIndex ?: 0) + 1
             val tot = pdf?.pageCount ?: 1
+            if (tot > 1) {
+                navItems += SettingsSheet.Item.Action(IconKind.GRID, "Page thumbnails", value = "$tot") {
+                    pdf?.showThumbnailGrid()
+                }
+            }
             navItems += SettingsSheet.Item.Action(IconKind.GO_TO, "Go to page", value = "$cur / $tot") {
                 pdf?.showPageChooser()
             }
@@ -1672,15 +1894,15 @@ class MainActivity : Activity() {
     }
 
     private fun appVersionName(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "4.3"
-    } catch (_: Exception) { "4.3" }
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "4.4"
+    } catch (_: Exception) { "4.4" }
 
     private fun about() {
         SettingsSheet.showMessageSheet(
             this,
             title = "FolioDock · ${appVersionName()}",
             subtitle = "Offline Document Reader",
-            message = "An offline document reader with Default and iOS-inspired Liquid Glass themes.\n\nOffice layout: LibreOffice 26.2.6.3 renders DOC / DOCX, XLS / XLSX, PPT / PPTX, OpenDocument, RTF, and related formats, including formatting and images. Read-only; macros are disabled.\n\nPDF: native multi-page rendering with pinch-to-zoom, double-tap zoom, page navigation, PNG export, and printing.\n\nText / Markdown / CSV / TSV: searchable text, rendered Markdown, and table previews.\n\nNo network permission, tracking, ads, or cloud upload. Android backups are disabled. Originals remain unchanged.\n\nLimits: 80 MB import. 64-bit ARM and x86_64 Android 8.0+.",
+            message = "An offline document reader with Default and iOS-inspired Liquid Glass themes plus customizable accent colors.\n\nOffice layout: LibreOffice 26.2.6.3 renders DOC / DOCX, XLS / XLSX, PPT / PPTX, OpenDocument, RTF, and related formats, with slide/page thumbnail grids. Read-only; macros are disabled.\n\nPDF: native multi-page rendering with pinch-to-zoom, double-tap zoom, thumbnail grid, bookmarks, PNG export, and printing.\n\nLibrary: folder filter pills, format chips, sorting, pinning, live scan progress, and home screen app shortcuts.\n\nNo network permission, tracking, ads, or cloud upload. Android backups are disabled. Originals remain unchanged.\n\nLimits: 80 MB import. 64-bit ARM and x86_64 Android 8.0+.",
             primaryLabel = "Licenses",
             onPrimary = { showLicenses() },
             blurTarget = root

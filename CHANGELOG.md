@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.4 · 2026-12-19
+
+### Added
+- **PDF & PowerPoint / Office Thumbnail Grid:** Tap the bottom bar counter or grid button (`⊞`) — or **Reader options → Page thumbnails / Thumbnail grid** — to visually browse lazy-rendered page/slide thumbnails (responsive 2-column landscape / 3-column portrait grid, bounded LRU cache, current-page accent outline, bookmark dot, instant cancel on dismiss, and **List** toggle for classic sheet/page list).
+- **Liquid Glass Floating Reader Bottom Bar:** Shared `ReaderNavBar` upgrades PDF and Office readers with a centered floating smoky frosted stadium pill in **Liquid Glass** mode (real `RenderNode` blur on API 31+ + AGSL edge refraction on API 33+ over the live scrolling page), crisp vector controls, and smooth fade/slide chrome toggle. Keeps a clean full-width `#000000` bar in **Default** mode.
+- **Folder Filter Pills on Files:** Compact scrollable folder row (`All folders`, `Imported`, plus discovered storage folders sorted by document count) shown automatically when 2+ folders exist, filtering in place alongside format chips and search.
+- **Accent Color Picker:** Choose **iOS Blue**, **Pure White**, **Mint**, **Amber**, or **Coral** under **Settings → Appearance** (and Library options) with color swatches — applied across active tabs, Liquid Glass dock lens, switches, Continue Reading, checkmarks, folder pills, and active thumbnail rings.
+- **Home Screen App Shortcuts:** Long-press the FolioDock launcher icon for instant access to **Resume reading** (shows your last opened document when available), **Recent**, and **Open file**.
+
+---
+
 ## 4.3 · 2026-12-19
 
 ### Changed

@@ -30,6 +30,7 @@ object SettingsSheet {
             val value: String = "",
             val subtitle: String = "",
             val checked: Boolean = false,
+            val swatchColor: Int? = null,
             val dismissOnClick: Boolean = true,
             val onClick: () -> Unit
         ) : Item()
@@ -108,10 +109,24 @@ object SettingsSheet {
             is Item.Toggle -> item.subtitle
         }
 
-        val icon = LineIconView(ctx, iconKind, AppTheme.ink, sizeDp = 21, strokeDp = 1.65f)
-        row.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)).apply {
-            setMargins(0, 0, dp(14), 0)
-        })
+        val swatch = (item as? Item.Action)?.swatchColor
+        if (swatch != null) {
+            val dot = View(ctx).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(swatch)
+                    setStroke(dp(1), Color.argb(90, 255, 255, 255))
+                }
+            }
+            row.addView(dot, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                setMargins(dp(1), 0, dp(15), 0)
+            })
+        } else {
+            val icon = LineIconView(ctx, iconKind, AppTheme.ink, sizeDp = 21, strokeDp = 1.65f)
+            row.addView(icon, LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                setMargins(0, 0, dp(14), 0)
+            })
+        }
 
         val textCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         val title = TextView(ctx).apply {

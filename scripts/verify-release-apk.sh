@@ -26,7 +26,7 @@ while IFS= read -r permission; do
 done <<< "$declared"
 grep -Fq android.permission.MANAGE_EXTERNAL_STORAGE <<< "$permissions" || { echo "Missing storage scan permission." >&2; exit 1; }
 grep -Fq "android.permission.READ_EXTERNAL_STORAGE' maxSdkVersion='29'" <<< "$permissions" || { echo "Legacy storage permission must be capped at API 29." >&2; exit 1; }
-grep -Eq "versionCode='43[0-9]{4,}' versionName='4\.3'" <<< "$badging" || { echo "Unexpected release version." >&2; exit 1; }
+grep -Eq "versionCode='44[0-9]{4,}' versionName='4\.4'" <<< "$badging" || { echo "Unexpected release version." >&2; exit 1; }
 python3 - "$APK" <<'PY'
 import sys
 from zipfile import ZipFile, ZIP_STORED

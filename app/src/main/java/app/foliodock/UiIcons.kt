@@ -18,7 +18,7 @@ enum class IconKind {
     GO_TO, PREV, NEXT, TEXT_PREVIEW, INFO, DETAILS,
     SHARE, EXTERNAL, PRINT, MARKDOWN, CACHE, TRASH,
     LICENSE, STAR, PALETTE, CHECK, SHIELD,
-    BOOKMARK, UPDATE, IMAGE_EXPORT
+    BOOKMARK, UPDATE, IMAGE_EXPORT, GRID, DROPLET
 }
 
 /**
@@ -392,6 +392,26 @@ class LineIconView(
                 path.lineTo(13.5f * u, 15.5f * v)
                 path.lineTo(16.5f * u, 12f * v)
                 path.lineTo(19.5f * u, 16f * v)
+                canvas.drawPath(path, paint)
+            }
+            IconKind.GRID -> {
+                val r = 1.6f * u
+                rect.set(4f * u, 4f * v, 10.4f * u, 10.4f * v)
+                canvas.drawRoundRect(rect, r, r, paint)
+                rect.set(13.6f * u, 4f * v, 20f * u, 10.4f * v)
+                canvas.drawRoundRect(rect, r, r, paint)
+                rect.set(4f * u, 13.6f * v, 10.4f * u, 20f * v)
+                canvas.drawRoundRect(rect, r, r, paint)
+                rect.set(13.6f * u, 13.6f * v, 20f * u, 20f * v)
+                canvas.drawRoundRect(rect, r, r, paint)
+            }
+            IconKind.DROPLET -> {
+                path.moveTo(12f * u, 3.8f * v)
+                path.cubicTo(12f * u, 3.8f * v, 5.5f * u, 10.5f * v, 5.5f * u, 14.5f * v)
+                path.cubicTo(5.5f * u, 18.2f * v, 8.4f * u, 20.5f * v, 12f * u, 20.5f * v)
+                path.cubicTo(15.6f * u, 20.5f * v, 18.5f * u, 18.2f * v, 18.5f * u, 14.5f * v)
+                path.cubicTo(18.5f * u, 10.5f * v, 12f * u, 3.8f * v, 12f * u, 3.8f * v)
+                path.close()
                 canvas.drawPath(path, paint)
             }
         }

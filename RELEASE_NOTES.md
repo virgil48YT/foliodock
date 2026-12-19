@@ -1,4 +1,4 @@
-# FolioDock 4.3
+# FolioDock 4.4
 
 ## Download
 
@@ -8,16 +8,17 @@
 
 Direct `.apk` assets (not ZIP archives). Requires **Android 8.0+**.
 
-## What's new in 4.3
+## What's new in 4.4
 
-- **Exact iOS 26-style Liquid Glass navigation pill:** Compact centered floating stadium capsule with frosted charcoal glass, crisp specular rim, darker recessed smoky oval behind the active tab at rest, bold filled SF-style icons, crisp white inactive tabs, and electric iOS sky-blue (`#12A8FF`) active tint.
-- **Prism refraction & live dual-color lens masking:** Holding or dragging lifts the glass bubble above and below the capsule edge, turns it crystal clear, dynamically masks icons and letters (electric blue inside the lens, pure white outside), magnifies the interior, and runs a real 5-band chromatic dispersion AGSL shader (Android 13+) over the live scrolled backdrop, capsule rim, and tabs.
-- **Cleaner 3-tab navigation bar:** Removed the duplicate `Scan` tab in both **Default** and **Liquid Glass** themes (`Files`, `Recent`, `Settings`).
-- **Uninterrupted spring animations:** Switching tabs swaps content in place while keeping the dock alive so the release shrink and dispersion fade finish smoothly.
+- **PDF & PowerPoint Thumbnail Grid:** Tap the bottom counter or grid button (`⊞`) to browse lazy-rendered page/slide thumbnails with current-page highlighting, bookmark indicators, bounded memory caching, and a **List** switcher.
+- **Liquid Glass Floating Reader Bar:** Both PDF and Office readers now share a compact floating smoky glass bottom pill in **Liquid Glass** mode with real backdrop blur/refraction over the live page, crisp vector controls, and smooth hide/show animations (clean full-width AMOLED bar in **Default** mode).
+- **Folder Filter Pills:** Filter documents by source folder (`Imported`, `Download`, `Documents`, etc.) right below the format chips on **Files**.
+- **Accent Color Picker:** Customize your highlight color across **iOS Blue**, **Pure White**, **Mint**, **Amber**, and **Coral** — applied to nav tabs, switches, Continue Reading, checkmarks, folder pills, and thumbnail outlines.
+- **Home Screen App Shortcuts:** Long-press the FolioDock app icon to jump straight to **Resume reading**, **Recent**, or **Open file**.
 
 ## Update without uninstalling
 
-Install this APK directly over your existing release-signed FolioDock. The package ID (`app.foliodock`) and signing key are unchanged, and the internal version code is higher (`43xxxx`). Your imported copies, pins, bookmarks, reading positions, preferences, and index are preserved.
+Install this APK directly over your existing release-signed FolioDock. The package ID (`app.foliodock`) and signing key are unchanged, and the internal version code is higher (`44xxxx`). Your imported copies, pins, bookmarks, reading positions, preferences, and index are preserved.
 
 ## Privacy & Limits
 

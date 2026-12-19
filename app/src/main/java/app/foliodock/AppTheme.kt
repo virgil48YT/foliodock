@@ -31,12 +31,25 @@ enum class ThemeMode(val id: String, val label: String, val subtitle: String) {
     }
 }
 
+enum class AccentColor(val id: String, val label: String, val defaultColor: Int, val glassColor: Int) {
+    BLUE("blue", "iOS Blue", Color.rgb(96, 160, 255), Color.rgb(18, 168, 255)),
+    WHITE("white", "Pure White", Color.rgb(245, 245, 248), Color.rgb(255, 255, 255)),
+    MINT("mint", "Mint", Color.rgb(66, 214, 164), Color.rgb(48, 224, 174)),
+    AMBER("amber", "Amber", Color.rgb(255, 190, 72), Color.rgb(255, 196, 62)),
+    CORAL("coral", "Coral", Color.rgb(255, 118, 110), Color.rgb(255, 110, 102));
+
+    companion object {
+        fun fromId(id: String?): AccentColor = values().firstOrNull { it.id == id } ?: BLUE
+    }
+}
+
 /**
- * Refined design tokens & drawables for FolioDock 4.0.
+ * Refined design tokens & drawables for FolioDock 4.4.
  * Zero external dependencies; renders crisp at any DPI on Android 8.0+.
  */
 object AppTheme {
     var mode: ThemeMode = ThemeMode.DEFAULT
+    var accent: AccentColor = AccentColor.BLUE
 
     val isGlass: Boolean get() = mode == ThemeMode.LIQUID_GLASS
 
@@ -50,7 +63,7 @@ object AppTheme {
     val ink: Int get() = Color.rgb(245, 245, 248)
     val muted: Int get() = if (isGlass) Color.rgb(162, 168, 180) else Color.rgb(148, 148, 158)
     val sectionLabel: Int get() = if (isGlass) Color.rgb(142, 156, 178) else Color.rgb(122, 132, 148)
-    val accentBlue: Int get() = if (isGlass) Color.rgb(18, 168, 255) else Color.rgb(96, 160, 255)
+    val accentBlue: Int get() = if (isGlass) accent.glassColor else accent.defaultColor
     val pillActiveBg: Int get() = if (isGlass) Color.argb(235, 245, 248, 255) else Color.WHITE
     val pillActiveInk: Int get() = Color.BLACK
     val pillBg: Int get() = if (isGlass) Color.argb(20, 255, 255, 255) else Color.rgb(15, 15, 18)
@@ -257,11 +270,16 @@ class GlassSwitch(context: Context, initial: Boolean = false) : View(context) {
         val pad = 1f * density
         trackRect.set(pad, pad, w - pad, h - pad)
 
-        // Blend track color smoothly from subtle dark/glass to crisp light/accent
+        // Blend track color smoothly from subtle dark/glass to chosen accent
         val offColor = if (AppTheme.isGlass) Color.argb(46, 255, 255, 255) else Color.rgb(34, 34, 40)
-        val onColor = if (AppTheme.isGlass) Color.argb(235, 232, 240, 255) else Color.rgb(235, 235, 240)
+        val isWhiteAccent = AppTheme.accent == AccentColor.WHITE
+        val onColor = if (isWhiteAccent) {
+            if (AppTheme.isGlass) Color.argb(235, 238, 242, 248) else Color.rgb(235, 235, 240)
+        } else {
+            AppTheme.accentBlue
+        }
         trackPaint.color = blendColor(offColor, onColor, progress)
-        if (AppTheme.isGlass && progress > 0.5f) {
+        if (AppTheme.isGlass && progress > 0.5f && isWhiteAccent) {
             trackPaint.shader = LinearGradient(0f, 0f, 0f, h, Color.WHITE, Color.rgb(218, 228, 245), Shader.TileMode.CLAMP)
         } else {
             trackPaint.shader = null
@@ -294,7 +312,8 @@ class GlassSwitch(context: Context, initial: Boolean = false) : View(context) {
             canvas.drawRoundRect(thumbRect, stretchY, stretchY, thumbPaint)
             canvas.drawRoundRect(thumbRect, stretchY, stretchY, thumbRimPaint)
         } else {
-            thumbPaint.color = blendColor(Color.rgb(210, 212, 220), Color.rgb(18, 20, 26), progress)
+            val activeThumb = if (isWhiteAccent) Color.rgb(18, 20, 26) else Color.WHITE
+            thumbPaint.color = blendColor(Color.rgb(210, 212, 220), activeThumb, progress)
             canvas.drawRoundRect(thumbRect, stretchY, stretchY, thumbPaint)
         }
     }

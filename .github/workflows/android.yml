@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 env:
-  APP_VERSION: "4.3"
+  APP_VERSION: "4.4"
 concurrency:
   group: foliodock-${{ github.ref }}
   cancel-in-progress: true

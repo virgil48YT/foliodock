@@ -1,8 +1,7 @@
 package app.foliodock
 
-import android.app.AlertDialog
+import android.app.Activity
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -41,6 +40,9 @@ class PdfReaderView(
     private val initialPage: Int = 0,
     private val onPageChanged: ((Int) -> Unit)? = null,
     var onToggleChrome: (() -> Unit)? = null,
+    var bookmarkedPages: (() -> Set<Int>)? = null,
+    var blurTarget: View? = null,
+    private val documentTitle: String = "PDF",
     private val report: (String) -> Unit
 ) : FrameLayout(context), AutoCloseable {
     private val density = resources.displayMetrics.density
@@ -77,17 +79,15 @@ class PdfReaderView(
 
     private val surface = PdfSurface()
     private val scroller = OverScroller(context)
-    private val previousBtn = navButton("‹", "Previous page") { previousPage() }
-    private val pageCounter = navButton("", "Choose page") { showPageChooser() }.apply { textSize = 14f }
-    private val nextBtn = navButton("›", "Next page") { nextPage() }
-    private val navBar = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setBackgroundColor(Color.BLACK)
+    private var chromeVisible = true
+    private val navBar = ReaderNavBar(
+        context = context,
+        onPrevious = { previousPage() },
+        onCenter = { showThumbnailGrid() },
+        onGrid = { showThumbnailGrid() },
+        onNext = { nextPage() }
+    ).apply {
         visibility = View.GONE
-        addView(previousBtn, LinearLayout.LayoutParams(dp(56), dp(48)))
-        addView(pageCounter, LinearLayout.LayoutParams(0, dp(48), 1f))
-        addView(nextBtn, LinearLayout.LayoutParams(dp(56), dp(48)))
     }
     private val loading = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -114,9 +114,19 @@ class PdfReaderView(
 
     init {
         setBackgroundColor(Color.BLACK)
+        clipChildren = false
+        clipToPadding = false
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(loading, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(navBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM))
+        if (AppTheme.isGlass) {
+            val pillW = min(resources.displayMetrics.widthPixels - dp(40), dp(316))
+            addView(navBar, LayoutParams(pillW, dp(50), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(16)
+            })
+            navBar.bindBackdrop(surface)
+        } else {
+            addView(navBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM))
+        }
         worker.execute {
             try {
                 if (closed) return@execute
@@ -163,57 +173,124 @@ class PdfReaderView(
 
     private fun dp(value: Int) = (value * density).roundToInt()
 
-    private fun navButton(label: String, description: String, action: () -> Unit) = TextView(context).apply {
-        text = label
-        textSize = 28f
-        gravity = Gravity.CENTER
-        setTextColor(ColorStateList(
-            arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-            intArrayOf(Color.rgb(80, 80, 80), Color.WHITE)
-        ))
-        contentDescription = description
-        isClickable = true
-        isFocusable = true
-        minHeight = dp(48)
-        setOnClickListener { action() }
-        val attrs = context.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
-        foreground = attrs.getDrawable(0)
-        attrs.recycle()
-    }
-
     private fun configureNavBar() {
-        val visible = totalPages > 1
-        navBar.visibility = if (visible) View.VISIBLE else View.GONE
-        val bottom = if (visible) dp(48) else 0
+        val visible = chromeVisible && totalPages > 1
+        navBar.setBarVisible(visible, animate = false)
+        val bottom = if (visible && !AppTheme.isGlass) dp(48) else 0
         (surface.layoutParams as LayoutParams).apply { bottomMargin = bottom; surface.layoutParams = this }
         (loading.layoutParams as LayoutParams).apply { bottomMargin = bottom; loading.layoutParams = this }
         updateNavBar()
+        if (AppTheme.isGlass && visible) navBar.notifyBackdropChanged()
     }
 
     private fun updateNavBar() {
-        previousBtn.isEnabled = !closed && !failed && currentPage > 0
-        nextBtn.isEnabled = !closed && !failed && currentPage + 1 < totalPages
-        pageCounter.isEnabled = !closed && !failed && totalPages > 1
-        pageCounter.text = "Page ${currentPage + 1} of $totalPages  ▾"
-        pageCounter.contentDescription = "Page ${currentPage + 1} of $totalPages. Choose a page."
+        val active = !closed && !failed && totalPages > 1
+        navBar.update(
+            label = "Page ${currentPage + 1} of $totalPages",
+            canPrev = !closed && !failed && currentPage > 0,
+            canNext = !closed && !failed && currentPage + 1 < totalPages,
+            centerEnabled = active,
+            showGrid = active,
+            prevDescription = "Previous page",
+            nextDescription = "Next page",
+            centerDescription = "Page ${currentPage + 1} of $totalPages. Open page thumbnails."
+        )
     }
 
     fun setChromeVisible(visible: Boolean) {
+        chromeVisible = visible
         if (totalPages > 1) {
-            navBar.visibility = if (visible) View.VISIBLE else View.GONE
-            val bottom = if (visible) dp(48) else 0
+            navBar.setBarVisible(visible, animate = true)
+            val bottom = if (visible && !AppTheme.isGlass) dp(48) else 0
             (surface.layoutParams as LayoutParams).apply { bottomMargin = bottom; surface.layoutParams = this }
+            surface.invalidate()
+        }
+    }
+
+    fun showThumbnailGrid() {
+        val act = context as? Activity ?: return showPageChooser()
+        if (closed || totalPages <= 1) return
+        val labels = List(totalPages) { "Page ${it + 1}" }
+        val ratio = pageRatios.firstOrNull()?.coerceIn(0.45f, 1.65f) ?: 1.32f
+        ThumbnailGridSheet.show(
+            activity = act,
+            title = "Pages",
+            subtitle = "$documentTitle · $totalPages pages",
+            labels = labels,
+            currentIndex = currentPage,
+            aspectRatio = ratio,
+            nightMode = nightMode,
+            bookmarked = bookmarkedPages?.invoke() ?: emptySet(),
+            blurTarget = blurTarget ?: this,
+            onShowList = { showPageChooser() },
+            loadThumbnail = { index, isCancelled, callback ->
+                renderThumbnail(index, isCancelled, callback)
+            },
+            onSelect = { index -> goToPage(index) }
+        )
+    }
+
+    private fun renderThumbnail(index: Int, isCancelled: () -> Boolean, callback: (Bitmap?) -> Unit) {
+        worker.execute {
+            if (closed || isCancelled() || index !in 0 until totalPages) {
+                post { callback(null) }
+                return@execute
+            }
+            val r = renderer ?: run { post { callback(null) }; return@execute }
+            var created: Bitmap? = null
+            try {
+                val bmp = r.openPage(index).use { p ->
+                    val tw = 240
+                    val th = (tw.toFloat() * p.height / p.width.coerceAtLeast(1)).roundToInt().coerceIn(80, 400)
+                    Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888).also {
+                        it.eraseColor(Color.WHITE)
+                        p.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    }
+                }
+                created = bmp
+                post {
+                    if (closed || isCancelled()) {
+                        bmp.recycle()
+                        callback(null)
+                    } else {
+                        created = null
+                        callback(bmp)
+                    }
+                }
+            } catch (_: Exception) {
+                created?.recycle()
+                post { callback(null) }
+            }
         }
     }
 
     fun showPageChooser() {
+        val act = context as? Activity ?: return
         if (closed || totalPages <= 1) return
-        val labels = Array(totalPages) { "Page ${it + 1}" }
-        AlertDialog.Builder(context).setTitle("Go to page")
-            .setSingleChoiceItems(labels, currentPage) { dialog, index ->
-                goToPage(index)
-                dialog.dismiss()
-            }.setNegativeButton("Close", null).show()
+        val items = (0 until totalPages).map { idx ->
+            SettingsSheet.Item.Action(
+                icon = IconKind.DETAILS,
+                title = "Page ${idx + 1}",
+                checked = (idx == currentPage)
+            ) { goToPage(idx) }
+        }
+        SettingsSheet.showSheet(
+            act, "Go to page", "$totalPages pages",
+            listOf(SettingsSheet.Group("Pages", items)),
+            blurTarget = blurTarget ?: this
+        )
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (AppTheme.isGlass && w > 0) {
+            val pillW = min(w - dp(40), dp(316))
+            val lp = navBar.layoutParams as? LayoutParams
+            if (lp != null && lp.width != pillW) {
+                lp.width = pillW
+                navBar.layoutParams = lp
+            }
+        }
     }
 
     fun goToPage(index: Int) {
@@ -226,6 +303,7 @@ class PdfReaderView(
         updateCurrentPage()
         requestVisiblePages()
         surface.invalidate()
+        if (AppTheme.isGlass) navBar.notifyBackdropChanged()
     }
 
     fun nextPage() { if (currentPage + 1 < totalPages) goToPage(currentPage + 1) }
@@ -241,11 +319,13 @@ class PdfReaderView(
         clampScroll()
         requestVisiblePages()
         surface.invalidate()
+        if (AppTheme.isGlass) navBar.notifyBackdropChanged()
     }
 
     fun setNightMode(enabled: Boolean) {
         nightMode = enabled
         surface.updateNightMode()
+        if (AppTheme.isGlass) navBar.notifyBackdropChanged()
     }
 
     /** Render the current page at crisp resolution for PNG sharing. */
@@ -404,6 +484,7 @@ class PdfReaderView(
                         bitmaps[index] = CachedBitmap(bitmap, width)
                         created = null
                         surface.invalidate()
+                        if (AppTheme.isGlass) navBar.notifyBackdropChanged()
                     } else {
                         bitmap.recycle()
                         created = null
@@ -436,6 +517,7 @@ class PdfReaderView(
         updateCurrentPage()
         requestVisiblePages()
         surface.invalidate()
+        if (AppTheme.isGlass) navBar.notifyBackdropChanged()
     }
 
     override fun onDetachedFromWindow() {
@@ -500,6 +582,7 @@ class PdfReaderView(
                     updateCurrentPage()
                     requestVisiblePages()
                     invalidate()
+                    if (AppTheme.isGlass) navBar.notifyBackdropChanged()
                 }
                 return true
             }
@@ -572,6 +655,7 @@ class PdfReaderView(
                 updateCurrentPage()
                 requestVisiblePages()
                 postInvalidateOnAnimation()
+                if (AppTheme.isGlass) navBar.notifyBackdropChanged()
             }
         }
 
@@ -598,13 +682,14 @@ class PdfReaderView(
                     canvas.drawBitmap(cached.bitmap, null, dest, bitmapPaint)
                 }
             }
-            // Corner zoom / page pill when zoomed
+            // Corner zoom / page pill (positioned above floating glass dock in Liquid Glass mode)
             if (scale > 1.05f || totalPages > 1) {
                 val zoomPct = (scale * 100f).roundToInt()
                 val text = if (totalPages > 1) "${currentPage + 1} / $totalPages  ·  $zoomPct%" else "$zoomPct%"
                 val tw = hudTextPaint.measureText(text)
-                val r = width - dp(8).toFloat()
-                val b = height - dp(8).toFloat()
+                val r = width - dp(10).toFloat()
+                val bOffset = if (AppTheme.isGlass && chromeVisible && totalPages > 1) dp(76) else dp(8)
+                val b = height - bOffset.toFloat()
                 canvas.drawRoundRect(RectF(r - tw - dp(16), b - dp(25), r, b), dp(6).toFloat(), dp(6).toFloat(), hudBgPaint)
                 canvas.drawText(text, r - tw - dp(8), b - dp(8), hudTextPaint)
             }
