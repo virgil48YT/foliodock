@@ -20,6 +20,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 /**
@@ -53,8 +55,8 @@ object ThumbnailGridSheet {
         val density = activity.resources.displayMetrics.density
 
         var dismissed = false
-        @Volatile var cancelledAll = false
-        @Volatile var visibleIndices: Set<Int> = emptySet()
+        val cancelledAll = AtomicBoolean(false)
+        val visibleIndices = AtomicReference<Set<Int>>(emptySet())
         val cache = LinkedHashMap<Int, Bitmap>(32, 0.75f, true)
         val pending = mutableSetOf<Int>()
         val maxCache = 56
@@ -272,7 +274,7 @@ object ThumbnailGridSheet {
                 }
             }
             val wantedSet = wanted.toSet()
-            visibleIndices = wantedSet
+            visibleIndices.set(wantedSet)
             // Evict oldest offscreen cached thumbnails beyond cap
             while (cache.size > maxCache) {
                 val iter = cache.entries.iterator()
@@ -296,7 +298,7 @@ object ThumbnailGridSheet {
                     continue
                 }
                 if (pending.add(idx)) {
-                    loadThumbnail(idx, { cancelledAll || idx !in visibleIndices }) { bmp ->
+                    loadThumbnail(idx, { cancelledAll.get() || idx !in visibleIndices.get() }) { bmp ->
                         pending.remove(idx)
                         if (dismissed || activity.isDestroyed) {
                             return@loadThumbnail
@@ -336,8 +338,8 @@ object ThumbnailGridSheet {
         }
         dialog.setOnDismissListener {
             dismissed = true
-            cancelledAll = true
-            visibleIndices = emptySet()
+            cancelledAll.set(true)
+            visibleIndices.set(emptySet())
             AppTheme.setBackdropBlur(blurTarget, false)
             imageViews.forEach { it?.setImageDrawable(null) }
             cache.clear()
