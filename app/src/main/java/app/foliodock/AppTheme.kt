@@ -50,7 +50,7 @@ object AppTheme {
     val ink: Int get() = Color.rgb(245, 245, 248)
     val muted: Int get() = if (isGlass) Color.rgb(162, 168, 180) else Color.rgb(148, 148, 158)
     val sectionLabel: Int get() = if (isGlass) Color.rgb(142, 156, 178) else Color.rgb(122, 132, 148)
-    val accentBlue: Int get() = Color.rgb(96, 160, 255)
+    val accentBlue: Int get() = if (isGlass) Color.rgb(18, 168, 255) else Color.rgb(96, 160, 255)
     val pillActiveBg: Int get() = if (isGlass) Color.argb(235, 245, 248, 255) else Color.WHITE
     val pillActiveInk: Int get() = Color.BLACK
     val pillBg: Int get() = if (isGlass) Color.argb(20, 255, 255, 255) else Color.rgb(15, 15, 18)

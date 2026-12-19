@@ -30,7 +30,8 @@ class LineIconView(
     private val kind: IconKind,
     color: Int = AppTheme.ink,
     private val sizeDp: Int = 22,
-    private val strokeDp: Float = 1.75f
+    private val strokeDp: Float = 1.75f,
+    private val filled: Boolean = false
 ) : View(context) {
     private val density = context.resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -114,30 +115,97 @@ class LineIconView(
                 line(5f, 12f, 19f, 12f)
             }
             IconKind.FOLDER -> {
-                path.moveTo(3f * u, 7f * v)
-                path.lineTo(9.5f * u, 7f * v)
-                path.lineTo(11.5f * u, 9.5f * v)
-                path.lineTo(21f * u, 9.5f * v)
-                path.lineTo(21f * u, 18.5f * v)
-                path.lineTo(3f * u, 18.5f * v)
-                path.close()
-                canvas.drawPath(path, paint)
+                if (filled) {
+                    // Solid rounded iOS-style folder silhouette
+                    val tab = Path().apply {
+                        addRoundRect(RectF(2.5f * u, 5.2f * v, 10.8f * u, 11.5f * v), 2.2f * u, 2.2f * v, Path.Direction.CW)
+                    }
+                    val body = Path().apply {
+                        addRoundRect(RectF(2.5f * u, 7.6f * v, 21.5f * u, 19.2f * v), 2.6f * u, 2.6f * v, Path.Direction.CW)
+                    }
+                    path.op(tab, body, Path.Op.UNION)
+                    canvas.drawPath(path, fillPaint)
+                } else {
+                    path.moveTo(3f * u, 7f * v)
+                    path.lineTo(9.5f * u, 7f * v)
+                    path.lineTo(11.5f * u, 9.5f * v)
+                    path.lineTo(21f * u, 9.5f * v)
+                    path.lineTo(21f * u, 18.5f * v)
+                    path.lineTo(3f * u, 18.5f * v)
+                    path.close()
+                    canvas.drawPath(path, paint)
+                }
             }
             IconKind.CLOCK -> {
-                canvas.drawCircle(12f * u, 12f * v, 8.2f * u, paint)
-                line(12f, 7.5f, 12f, 12f)
-                line(12f, 12f, 15.5f, 14f)
+                if (filled) {
+                    // Solid SF-style clock with true punched-out hands (Path.Op.DIFFERENCE)
+                    val disc = Path().apply {
+                        addCircle(12f * u, 12f * v, 8.8f * u, Path.Direction.CW)
+                    }
+                    val handsStroke = Path().apply {
+                        moveTo(12f * u, 7.1f * v)
+                        lineTo(12f * u, 12f * v)
+                        lineTo(15.6f * u, 14.3f * v)
+                    }
+                    val cutPaint = Paint().apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = 2.0f * u
+                        strokeCap = Paint.Cap.ROUND
+                        strokeJoin = Paint.Join.ROUND
+                    }
+                    val handsCut = Path()
+                    cutPaint.getFillPath(handsStroke, handsCut)
+                    path.op(disc, handsCut, Path.Op.DIFFERENCE)
+                    canvas.drawPath(path, fillPaint)
+                } else {
+                    canvas.drawCircle(12f * u, 12f * v, 8.2f * u, paint)
+                    line(12f, 7.5f, 12f, 12f)
+                    line(12f, 12f, 15.5f, 14f)
+                }
             }
             IconKind.SETTINGS -> {
-                canvas.drawCircle(12f * u, 12f * v, 3.2f * u, paint)
-                canvas.drawCircle(12f * u, 12f * v, 6.8f * u, paint)
-                for (i in 0 until 8) {
-                    val angle = Math.toRadians(i * 45.0)
-                    val cx = 12f + (Math.cos(angle) * 6.8).toFloat()
-                    val cy = 12f + (Math.sin(angle) * 6.8).toFloat()
-                    val ox = 12f + (Math.cos(angle) * 9.5).toFloat()
-                    val oy = 12f + (Math.sin(angle) * 9.5).toFloat()
-                    line(cx, cy, ox, oy)
+                if (filled) {
+                    // Solid SF-style gear with 8 rounded teeth and punched center hole
+                    val outer = Path().apply {
+                        addCircle(12f * u, 12f * v, 7.1f * u, Path.Direction.CW)
+                    }
+                    val toothPaint = Paint().apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = 3.2f * u
+                        strokeCap = Paint.Cap.ROUND
+                    }
+                    val teeth = Path()
+                    for (i in 0 until 8) {
+                        val angle = Math.toRadians(i * 45.0)
+                        val sx = (12.0 + Math.cos(angle) * 5.8) * u
+                        val sy = (12.0 + Math.sin(angle) * 5.8) * v
+                        val ex = (12.0 + Math.cos(angle) * 8.3) * u
+                        val ey = (12.0 + Math.sin(angle) * 8.3) * v
+                        val seg = Path().apply {
+                            moveTo(sx.toFloat(), sy.toFloat())
+                            lineTo(ex.toFloat(), ey.toFloat())
+                        }
+                        val filledTooth = Path()
+                        toothPaint.getFillPath(seg, filledTooth)
+                        teeth.op(filledTooth, Path.Op.UNION)
+                    }
+                    outer.op(teeth, Path.Op.UNION)
+                    val hole = Path().apply {
+                        addCircle(12f * u, 12f * v, 3.3f * u, Path.Direction.CW)
+                    }
+                    path.op(outer, hole, Path.Op.DIFFERENCE)
+                    canvas.drawPath(path, fillPaint)
+                } else {
+                    canvas.drawCircle(12f * u, 12f * v, 3.2f * u, paint)
+                    canvas.drawCircle(12f * u, 12f * v, 6.8f * u, paint)
+                    for (i in 0 until 8) {
+                        val angle = Math.toRadians(i * 45.0)
+                        val cx = 12f + (Math.cos(angle) * 6.8).toFloat()
+                        val cy = 12f + (Math.sin(angle) * 6.8).toFloat()
+                        val ox = 12f + (Math.cos(angle) * 9.5).toFloat()
+                        val oy = 12f + (Math.sin(angle) * 9.5).toFloat()
+                        line(cx, cy, ox, oy)
+                    }
                 }
             }
             IconKind.MOON -> {

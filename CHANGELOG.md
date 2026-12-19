@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.3 · 2026-12-19
+
+### Changed
+- **iOS 26-exact Liquid Glass navigation pill:** Compact centered floating stadium capsule with frosted dark charcoal glass, crisp perimeter specular rim, a darker recessed smoky oval pill behind the active tab at rest, bold filled icons (`Files`, `Recent`, `Settings`), pure white inactive tabs, and electric iOS sky-blue (`#12A8FF`) active tint.
+- **Real prism refraction & dual-color masking on hold/drag:** Holding or dragging expands the water-droplet lens bubble above and below the capsule bounds, smoothly morphs it to crystal clear, dynamically splits every icon and letter (blue inside the lens, white outside!), magnifies content inside, and runs a 5-band chromatic dispersion AGSL shader on Android 13+ over the live backdrop, capsule edge, and tabs (with smooth glossy fallback on Android 8–12).
+- **Removed duplicate `Scan` tab** from the bottom navigation bar in both **Default** and **Liquid Glass** themes (scanning stays accessible from the homepage header and Settings).
+- **Seamless in-place tab switching:** Keeps the `LiquidNavBar` instance alive while swapping tab content so spring settle and prism fade-out play uninterrupted at full frame rate.
+
+---
+
 ## 4.2 · 2026-12-19
 
 ### Added

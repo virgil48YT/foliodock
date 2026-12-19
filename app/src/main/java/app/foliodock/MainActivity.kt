@@ -89,6 +89,8 @@ class MainActivity : Activity() {
     private var scanStatusView: TextView? = null
     private var glassHeader: GlassHeaderFrame? = null
     private var glassNavBar: LiquidNavBar? = null
+    private var libraryBodyArea: FrameLayout? = null
+    private var headerActionsView: LinearLayout? = null
     private var searchRunnable: Runnable? = null
     private val cancelScan = AtomicBoolean(false)
     private val indexFile by lazy { File(filesDir, "device-documents.index") }
@@ -357,6 +359,8 @@ class MainActivity : Activity() {
         readerHeaderView = null
         glassHeader = null
         glassNavBar = null
+        libraryBodyArea = null
+        headerActionsView = null
         pdf?.close(); pdf = null
         office?.close(); office = null
         root = column().apply { background = AppTheme.screenBackground() }
@@ -386,23 +390,29 @@ class MainActivity : Activity() {
             setPadding(dp(18), dp(8), dp(6), dp(8))
         }
         headerRow.addView(label("FolioDock", 22f, AppTheme.ink, true), LinearLayout.LayoutParams(0, -2, 1f))
-        if (activeTab != HomeTab.SETTINGS) {
+        val actionsRow = row().apply {
             val scanLabel = if (scanRunning) "Stop" else "Scan"
-            headerRow.addView(pillAction(IconKind.SCAN, scanLabel, primary = false) {
+            addView(pillAction(IconKind.SCAN, scanLabel, primary = false) {
                 if (scanRunning) { cancelScan.set(true); toast("Stopping scan…") }
                 else if (hasStorageAccess()) scanDevice() else explainStorage()
             }, LinearLayout.LayoutParams(-2, dp(38)).apply { setMargins(0, 0, dp(8), 0) })
-            headerRow.addView(pillAction(IconKind.PLUS, "Open", primary = true) { pick() },
+            addView(pillAction(IconKind.PLUS, "Open", primary = true) { pick() },
                 LinearLayout.LayoutParams(-2, dp(38)).apply { setMargins(0, 0, dp(2), 0) })
+            visibility = if (activeTab == HomeTab.SETTINGS) View.GONE else View.VISIBLE
         }
+        headerActionsView = actionsRow
+        headerRow.addView(actionsRow, LinearLayout.LayoutParams(-2, -2))
         headerRow.addView(iconButton(IconKind.MORE, "Library options", sizeDp = 20) { libraryOptions() },
             LinearLayout.LayoutParams(dp(42), dp(42)))
 
         val contentHost = FrameLayout(this)
         val bodyArea = FrameLayout(this)
+        libraryBodyArea = bodyArea
         val navBar = buildBottomNav()
 
         if (AppTheme.isGlass) {
+            root.clipChildren = false
+            root.clipToPadding = false
             root.addView(contentHost, LinearLayout.LayoutParams(-1, 0, 1f))
             contentHost.clipChildren = false
             contentHost.clipToPadding = false
@@ -416,8 +426,10 @@ class MainActivity : Activity() {
 
             val lnb = navBar as? LiquidNavBar
             glassNavBar = lnb
-            contentHost.addView(navBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply {
-                setMargins(dp(14), 0, dp(14), dp(12))
+            // Compact centered floating stadium pill matching iOS 26 Photos dock
+            val pillWidth = min(resources.displayMetrics.widthPixels - dp(48), dp(316))
+            contentHost.addView(navBar, FrameLayout.LayoutParams(pillWidth, dp(64), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(18)
             })
 
             if (activeTab == HomeTab.SETTINGS) buildSettingsTab(bodyArea)
@@ -438,7 +450,40 @@ class MainActivity : Activity() {
             contentHost.addView(bodyArea, FrameLayout.LayoutParams(-1, -1))
             if (activeTab == HomeTab.SETTINGS) buildSettingsTab(bodyArea)
             else buildFilesTab(bodyArea, recentOnly = (activeTab == HomeTab.RECENT))
+            glassNavBar = navBar as? LiquidNavBar
             root.add(navBar, height = dp(60))
+        }
+    }
+
+    /** Swap active library tab in place so LiquidNavBar springs & prism fade-out finish smoothly. */
+    private fun swapLibraryTab(target: HomeTab) {
+        val body = libraryBodyArea
+        if (!libraryVisible || body == null) {
+            activeTab = target
+            showLibrary()
+            return
+        }
+        activeTab = target
+        headerActionsView?.visibility = if (target == HomeTab.SETTINGS) View.GONE else View.VISIBLE
+        scanStatusView = null
+        searchRunnable?.let { uiHandler.removeCallbacks(it) }
+        body.removeAllViews()
+        if (target == HomeTab.SETTINGS) buildSettingsTab(body)
+        else buildFilesTab(body, recentOnly = (target == HomeTab.RECENT))
+        val tabIdx = when (target) {
+            HomeTab.FILES -> 0
+            HomeTab.RECENT -> 1
+            HomeTab.SETTINGS -> 2
+        }
+        glassNavBar?.setSelectedIndex(tabIdx, animate = true)
+        glassNavBar?.setCompact(false)
+        if (AppTheme.isGlass) {
+            body.post {
+                if (!isDestroyed && libraryVisible) {
+                    glassHeader?.notifyBackdropChanged()
+                    glassNavBar?.notifyBackdropChanged()
+                }
+            }
         }
     }
 
@@ -463,9 +508,10 @@ class MainActivity : Activity() {
     }
 
     private fun buildSettingsTab(parent: FrameLayout) {
+        scanStatusView = null
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false }
         val wrapper = column().apply {
-            setPadding(0, if (AppTheme.isGlass) dp(60) else 0, 0, if (AppTheme.isGlass) dp(92) else dp(8))
+            setPadding(0, if (AppTheme.isGlass) dp(60) else 0, 0, if (AppTheme.isGlass) dp(104) else dp(8))
         }
         wrapper.addView(label("Settings", 26f, AppTheme.ink, true).apply {
             setPadding(dp(20), dp(12), dp(20), dp(4))
@@ -579,7 +625,7 @@ class MainActivity : Activity() {
     private fun buildFilesTab(parent: FrameLayout, recentOnly: Boolean) {
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; clipToPadding = false }
         val content = column().apply {
-            setPadding(dp(16), if (AppTheme.isGlass) dp(66) else dp(4), dp(16), if (AppTheme.isGlass) dp(96) else dp(18))
+            setPadding(dp(16), if (AppTheme.isGlass) dp(66) else dp(4), dp(16), if (AppTheme.isGlass) dp(108) else dp(18))
         }
         scroll.addView(content)
         parent.addView(scroll, FrameLayout.LayoutParams(-1, -1))
@@ -832,25 +878,19 @@ class MainActivity : Activity() {
     private fun buildBottomNav(): View {
         val navItems = listOf(
             LiquidNavBar.NavItem(IconKind.FOLDER, "Files"),
-            LiquidNavBar.NavItem(IconKind.SCAN, if (scanRunning) "Stop" else "Scan"),
             LiquidNavBar.NavItem(IconKind.CLOCK, "Recent"),
             LiquidNavBar.NavItem(IconKind.SETTINGS, "Settings")
         )
         val currentIdx = when (activeTab) {
             HomeTab.FILES -> 0
-            HomeTab.RECENT -> 2
-            HomeTab.SETTINGS -> 3
+            HomeTab.RECENT -> 1
+            HomeTab.SETTINGS -> 2
         }
         return LiquidNavBar(this, navItems, currentIdx) { index ->
             when (index) {
-                0 -> { activeTab = HomeTab.FILES; showLibrary() }
-                1 -> {
-                    if (scanRunning) { cancelScan.set(true); toast("Stopping scan…") }
-                    else if (hasStorageAccess()) { activeTab = HomeTab.FILES; scanDevice() }
-                    else explainStorage()
-                }
-                2 -> { activeTab = HomeTab.RECENT; showLibrary() }
-                3 -> { activeTab = HomeTab.SETTINGS; showLibrary() }
+                0 -> swapLibraryTab(HomeTab.FILES)
+                1 -> swapLibraryTab(HomeTab.RECENT)
+                2 -> swapLibraryTab(HomeTab.SETTINGS)
             }
         }
     }
@@ -1632,8 +1672,8 @@ class MainActivity : Activity() {
     }
 
     private fun appVersionName(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "4.2"
-    } catch (_: Exception) { "4.2" }
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "4.3"
+    } catch (_: Exception) { "4.3" }
 
     private fun about() {
         SettingsSheet.showMessageSheet(
@@ -1689,7 +1729,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             currentFile != null -> showLibrary()
-            activeTab != HomeTab.FILES -> { activeTab = HomeTab.FILES; showLibrary() }
+            activeTab != HomeTab.FILES -> swapLibraryTab(HomeTab.FILES)
             else -> super.onBackPressed()
         }
     }

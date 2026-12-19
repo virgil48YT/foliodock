@@ -151,6 +151,25 @@ class GlassBackdropRenderer(private val targetView: View) {
         dirty = true
     }
 
+    /** Draw the live sibling view aligned to targetView coords (for crisp protruding lens refraction). */
+    fun drawUnclippedSource(canvas: Canvas) {
+        val src = sourceView ?: return
+        if (src.width <= 0 || src.height <= 0) return
+        try {
+            src.getLocationInWindow(srcLoc)
+            targetView.getLocationInWindow(dstLoc)
+            val offsetX = (srcLoc[0] - dstLoc[0]).toFloat()
+            val offsetY = (srcLoc[1] - dstLoc[1]).toFloat()
+            val save = canvas.save()
+            canvas.translate(offsetX, offsetY)
+            ambient.setBounds(0, 0, src.width, src.height)
+            ambient.draw(canvas)
+            src.draw(canvas)
+            canvas.restoreToCount(save)
+        } catch (_: Throwable) {
+        }
+    }
+
     fun drawBackdrop(canvas: Canvas, rect: RectF, radius: Float): Boolean {
         val src = sourceView ?: return false
         if (!canvas.isHardwareAccelerated || Build.VERSION.SDK_INT < 31) return false
@@ -395,5 +414,197 @@ class GlassHeaderFrame(context: Context) : android.widget.FrameLayout(context) {
         }
         borderPaint.color = Color.argb(46, 255, 255, 255)
         canvas.drawLine(0f, h - borderPaint.strokeWidth * 0.5f, w, h - borderPaint.strokeWidth * 0.5f, borderPaint)
+    }
+}
+
+/**
+ * Hardware convex Liquid Glass lens with real Snell refraction & 5-band chromatic
+ * dispersion (API 33+), matching the iOS 26 Photos tab bar bubble.
+ *
+ * Records a padded composite region (live backdrop + capsule + dual-masked tab content)
+ * into a GPU [RenderNode], then warps & disperses everything strictly inside the
+ * curved meniscus of the expanded rounded-stadium bubble.
+ */
+class PrismLensRenderer {
+    private val api33: Any? = if (Build.VERSION.SDK_INT >= 33) Api33PrismHolder() else null
+    private val shiftedClip = Path()
+    private val shiftedRect = RectF()
+
+    val isSupported: Boolean get() = Build.VERSION.SDK_INT >= 33 && api33 != null
+
+    fun drawLens(
+        canvas: Canvas,
+        lensRectInView: RectF,
+        lensRadius: Float,
+        strength: Float,
+        padX: Float,
+        padY: Float,
+        viewWidth: Int,
+        viewHeight: Int,
+        recordContent: (Canvas) -> Unit
+    ): Boolean {
+        if (!canvas.isHardwareAccelerated || Build.VERSION.SDK_INT < 33 || strength <= 0.01f) return false
+        val holder = api33 as? Api33PrismHolder ?: return false
+        if (viewWidth <= 0 || viewHeight <= 0 || lensRectInView.width() <= 0f || lensRectInView.height() <= 0f) {
+            return false
+        }
+        return try {
+            val nodeW = (viewWidth + padX * 2f).toInt().coerceAtLeast(1)
+            val nodeH = (viewHeight + padY * 2f).toInt().coerceAtLeast(1)
+            shiftedRect.set(
+                lensRectInView.left + padX,
+                lensRectInView.top + padY,
+                lensRectInView.right + padX,
+                lensRectInView.bottom + padY
+            )
+            holder.recordAndApply(
+                nodeW = nodeW,
+                nodeH = nodeH,
+                padX = padX,
+                padY = padY,
+                originX = shiftedRect.left,
+                originY = shiftedRect.top,
+                sizeW = shiftedRect.width(),
+                sizeH = shiftedRect.height(),
+                cornerRadius = lensRadius,
+                strength = strength.coerceIn(0f, 1.3f),
+                recordContent = recordContent
+            )
+            shiftedClip.reset()
+            shiftedClip.addRoundRect(shiftedRect, lensRadius, lensRadius, Path.Direction.CW)
+            val save = canvas.save()
+            canvas.translate(-padX, -padY)
+            canvas.clipPath(shiftedClip)
+            holder.draw(canvas)
+            canvas.restoreToCount(save)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @TargetApi(33)
+    private class Api33PrismHolder {
+        private val node = RenderNode("FolioDockPrismLens")
+        private var shader: RuntimeShader? = try {
+            RuntimeShader(AGSL_PRISM_LENS)
+        } catch (_: Throwable) {
+            null
+        }
+
+        fun recordAndApply(
+            nodeW: Int,
+            nodeH: Int,
+            padX: Float,
+            padY: Float,
+            originX: Float,
+            originY: Float,
+            sizeW: Float,
+            sizeH: Float,
+            cornerRadius: Float,
+            strength: Float,
+            recordContent: (Canvas) -> Unit
+        ) {
+            val s = shader ?: return
+            node.setPosition(0, 0, nodeW, nodeH)
+            val rec = node.beginRecording(nodeW, nodeH)
+            try {
+                rec.drawColor(Color.BLACK)
+                rec.translate(padX, padY)
+                recordContent(rec)
+            } finally {
+                node.endRecording()
+            }
+            s.setFloatUniform("uNodeSize", nodeW.toFloat(), nodeH.toFloat())
+            s.setFloatUniform("uOrigin", originX, originY)
+            s.setFloatUniform("uSize", sizeW, sizeH)
+            s.setFloatUniform("uRadius", cornerRadius)
+            s.setFloatUniform("uStrength", strength)
+            node.setRenderEffect(RenderEffect.createRuntimeShaderEffect(s, "content"))
+        }
+
+        fun draw(canvas: Canvas) {
+            canvas.drawRenderNode(node)
+        }
+
+        companion object {
+            private const val AGSL_PRISM_LENS = """
+                uniform shader content;
+                uniform float2 uNodeSize;
+                uniform float2 uOrigin;
+                uniform float2 uSize;
+                uniform float uRadius;
+                uniform float uStrength;
+
+                float sdRoundBox(float2 p, float2 b, float r) {
+                    float2 q = abs(p) - b + float2(r);
+                    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+                }
+
+                float2 sdRoundBoxGrad(float2 p, float2 b, float r) {
+                    float2 s = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+                    float2 w = abs(p) - b + float2(r);
+                    float2 g;
+                    if (w.x > 0.0 && w.y > 0.0) {
+                        g = w / max(length(w), 0.0001);
+                    } else {
+                        g = (w.x > w.y) ? float2(1.0, 0.0) : float2(0.0, 1.0);
+                    }
+                    return s * g;
+                }
+
+                half3 sampleSafe(float2 pos) {
+                    float2 maxP = max(uNodeSize - float2(1.5), float2(1.5));
+                    return content.eval(clamp(pos, float2(1.0), maxP)).rgb;
+                }
+
+                half4 main(float2 fragCoord) {
+                    float2 local = fragCoord - uOrigin;
+                    float2 halfSize = max(uSize * 0.5, float2(1.0));
+                    float2 p = local - halfSize;
+                    float r = clamp(uRadius, 1.0, min(halfSize.x, halfSize.y));
+                    float d = sdRoundBox(p, halfSize, r);
+                    float distIn = max(-d, 0.0);
+
+                    float2 n = sdRoundBoxGrad(p, halfSize, r);
+                    float rimWidth = max(min(halfSize.x, halfSize.y) * 0.46, 10.0);
+                    float t = clamp(1.0 - distIn / rimWidth, 0.0, 1.0);
+                    float curve = t * t * (0.35 + 0.65 * t);
+
+                    // Slight convex magnification across bubble interior + strong edge Snell bend
+                    float2 centerOffset = p * (-0.055 * uStrength);
+                    float2 baseOffset = centerOffset - n * (curve * 22.0 * uStrength);
+                    float2 basePos = fragCoord + baseOffset;
+
+                    // 5-band chromatic prism dispersion inside the curved outer meniscus
+                    float2 disp = n * (curve * curve * 9.5 * uStrength);
+                    half3 cR = sampleSafe(basePos + disp * 1.00);
+                    half3 cY = sampleSafe(basePos + disp * 0.48);
+                    half3 cG = sampleSafe(basePos);
+                    half3 cC = sampleSafe(basePos - disp * 0.48);
+                    half3 cB = sampleSafe(basePos - disp * 1.00);
+
+                    half red = cR.r * half(0.68) + cY.r * half(0.32);
+                    half grn = cY.g * half(0.24) + cG.g * half(0.52) + cC.g * half(0.24);
+                    half blu = cC.b * half(0.32) + cB.b * half(0.68);
+                    half3 rgb = half3(red, grn, blu);
+
+                    // Delicate bright-glass lift + meniscus depth shadow + top/bottom Fresnel rim
+                    float innerBand = sin(t * 3.14159);
+                    float sheenLift = 0.025 * uStrength + 0.055 * curve * uStrength;
+                    float meniscusDark = 0.05 * innerBand * (1.0 - t) * uStrength;
+                    rgb = rgb * half(1.0 + sheenLift - meniscusDark);
+
+                    float edgeLine = 1.0 - smoothstep(0.0, 2.2, distIn);
+                    float topBottom = 0.55 + 0.45 * abs(n.y);
+                    float rimHighlight = edgeLine * topBottom * 0.34 * uStrength;
+                    float topArc = clamp(-n.y, 0.0, 1.0) * curve * curve * 0.14 * uStrength;
+                    half rim = half(rimHighlight + topArc);
+                    rgb += half3(rim * half(0.95), rim, rim * half(1.08));
+
+                    return half4(clamp(rgb, half3(0.0), half3(1.0)), half(1.0));
+                }
+            """
+        }
     }
 }

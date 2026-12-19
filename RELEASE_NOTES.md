@@ -1,4 +1,4 @@
-# FolioDock 4.2
+# FolioDock 4.3
 
 ## Download
 
@@ -8,18 +8,16 @@
 
 Direct `.apk` assets (not ZIP archives). Requires **Android 8.0+**.
 
-## What's new in 4.2
+## What's new in 4.3
 
-- **True iOS-style Liquid Glass optics:** Real-time `RenderNode` backdrop blur (Android 12+) plus custom AGSL `RuntimeShader` edge refraction, subtle rim chromatic dispersion, and directional Fresnel specular highlights (Android 13+) across both the floating bottom dock and top header. Graceful fallback on Android 8–11.
-- **Optical lens magnification:** Pressing, holding, and sliding the floating dock pill physically magnifies icons and labels underneath with zero ghosting on all Android 8.0+ devices.
-- **Damped spring physics & droplet squish:** Velocity-aware `Choreographer` spring simulation with horizontal stretch proportional to drag speed and rubber-band edge resistance.
-- **Scroll-linked glass chrome:** Lists scroll behind the frosted top header, and the floating dock subtly compacts on scroll down and restores on scroll up.
-- **Ambient obsidian glass backdrop:** Subtle deep sapphire/teal/violet orbs give Liquid Glass real depth even over dark cards.
-- **Unified glass sheets & switches:** Theme picker, Sort picker, Bookmarks, About, Document info, and error sheets now share the blurred `SettingsSheet` surface with checkmarks, and `GlassSwitch` thumbs inflate into liquid pills when pressed.
+- **Exact iOS 26-style Liquid Glass navigation pill:** Compact centered floating stadium capsule with frosted charcoal glass, crisp specular rim, darker recessed smoky oval behind the active tab at rest, bold filled SF-style icons, crisp white inactive tabs, and electric iOS sky-blue (`#12A8FF`) active tint.
+- **Prism refraction & live dual-color lens masking:** Holding or dragging lifts the glass bubble above and below the capsule edge, turns it crystal clear, dynamically masks icons and letters (electric blue inside the lens, pure white outside), magnifies the interior, and runs a real 5-band chromatic dispersion AGSL shader (Android 13+) over the live scrolled backdrop, capsule rim, and tabs.
+- **Cleaner 3-tab navigation bar:** Removed the duplicate `Scan` tab in both **Default** and **Liquid Glass** themes (`Files`, `Recent`, `Settings`).
+- **Uninterrupted spring animations:** Switching tabs swaps content in place while keeping the dock alive so the release shrink and dispersion fade finish smoothly.
 
 ## Update without uninstalling
 
-Install this APK directly over your existing release-signed FolioDock. The package ID (`app.foliodock`) and signing key are unchanged, and the internal version code is higher (`42xxxx`). Your imported copies, pins, bookmarks, reading positions, preferences, and index are preserved.
+Install this APK directly over your existing release-signed FolioDock. The package ID (`app.foliodock`) and signing key are unchanged, and the internal version code is higher (`43xxxx`). Your imported copies, pins, bookmarks, reading positions, preferences, and index are preserved.
 
 ## Privacy & Limits
 
