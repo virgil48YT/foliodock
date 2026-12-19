@@ -10,9 +10,11 @@ android {
         applicationId = "app.foliodock"
         minSdk = 26
         targetSdk = 35
-        // Android compares this integer, not the displayed version name. Keep above 4.3.
-        versionCode = 440000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
-        versionName = "4.4"
+        // Single version source of truth in gradle.properties.
+        val versionCodeBase = (findProperty("foliodockVersionCodeBase") as String?)?.toIntOrNull() ?: 440000
+        val appVersion = (findProperty("foliodockVersion") as String?) ?: "4.4"
+        versionCode = versionCodeBase + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
+        versionName = appVersion
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

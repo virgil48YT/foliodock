@@ -305,6 +305,8 @@ object SettingsSheet {
         subtitle: String = "",
         primaryLabel: String? = null,
         onPrimary: (() -> Unit)? = null,
+        secondaryLabel: String = "Close",
+        onSecondary: (() -> Unit)? = null,
         blurTarget: View? = null
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
@@ -375,12 +377,12 @@ object SettingsSheet {
         }
         if (primaryLabel != null && onPrimary != null) {
             val secondary = TextView(activity).apply {
-                text = "Close"
+                text = secondaryLabel
                 textSize = 14f
                 setTextColor(AppTheme.ink)
                 background = AppTheme.pill(activity, active = false, radiusDp = 18)
                 setPadding(dp(18), dp(10), dp(18), dp(10))
-                setOnClickListener { dialog.dismiss() }
+                setOnClickListener { dialog.dismiss(); onSecondary?.invoke() }
             }
             AppTheme.attachPressEffect(secondary)
             btnRow.addView(secondary, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(10), 0) })
@@ -410,6 +412,103 @@ object SettingsSheet {
         }
         sheet.addView(btnRow, LinearLayout.LayoutParams(-1, -2))
         scrim.addView(sheet, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        dialog.setContentView(scrim)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0f)
+        }
+        dialog.setOnShowListener {
+            AppTheme.setBackdropBlur(blurTarget, true)
+            sheet.translationY = 120f
+            sheet.alpha = 0f
+            sheet.animate().translationY(0f).alpha(1f)
+                .setDuration(220L).setInterpolator(DecelerateInterpolator()).start()
+        }
+        dialog.setOnDismissListener {
+            AppTheme.setBackdropBlur(blurTarget, false)
+        }
+        dialog.show()
+    }
+
+    /** Show any custom View inside the standard blurred Liquid Glass modal sheet. */
+    fun showCustomSheet(
+        activity: Activity,
+        title: String,
+        subtitle: String = "",
+        content: View,
+        blurTarget: View? = null
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        fun dp(n: Int) = AppTheme.dp(activity, n)
+        val dialog = Dialog(activity)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val scrim = FrameLayout(activity).apply {
+            setBackgroundColor(AppTheme.scrim)
+            setOnClickListener { dialog.dismiss() }
+        }
+        val maxSheetHeight = (activity.resources.displayMetrics.heightPixels * 0.84f).toInt()
+        val sheet = object : LinearLayout(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxSheetHeight, MeasureSpec.AT_MOST))
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            background = AppTheme.sheetBackground(activity)
+            isClickable = true
+            isFocusable = true
+        }
+        val handle = View(activity).apply {
+            background = GradientDrawable().apply {
+                setColor(if (AppTheme.isGlass) Color.argb(95, 255, 255, 255) else Color.rgb(68, 68, 76))
+                cornerRadius = AppTheme.dpf(activity, 3f)
+            }
+        }
+        sheet.addView(handle, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setMargins(0, dp(10), 0, dp(6))
+        })
+        val headerRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(4), dp(16), dp(6))
+        }
+        val titleCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(TextView(activity).apply {
+            text = title
+            textSize = 17f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(AppTheme.ink)
+            setSingleLine()
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+        })
+        if (subtitle.isNotBlank()) {
+            titleCol.addView(TextView(activity).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(AppTheme.muted)
+                setSingleLine()
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+            })
+        }
+        headerRow.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+        val closeBtn = TextView(activity).apply {
+            text = "Done"
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(AppTheme.ink)
+            background = AppTheme.pill(activity, active = false, radiusDp = 16)
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { dialog.dismiss() }
+        }
+        AppTheme.attachPressEffect(closeBtn)
+        headerRow.addView(closeBtn)
+        sheet.addView(headerRow)
+        sheet.addView(content, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
+        scrim.addView(sheet, FrameLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         dialog.setContentView(scrim)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))

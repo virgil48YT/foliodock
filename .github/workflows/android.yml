@@ -2,12 +2,13 @@ name: Build signed Android APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
-env:
-  APP_VERSION: "4.4"
 concurrency:
   group: foliodock-${{ github.ref }}
   cancel-in-progress: true
@@ -29,15 +30,29 @@ jobs:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
           log-accepted-android-sdk-licenses: false
       - uses: gradle/actions/setup-gradle@v6
-      - name: Cache verified upstream Office APKs
+      - name: Read app version from gradle.properties
+        id: version
+        run: |
+          ver="$(grep -E '^foliodockVersion=' gradle.properties | cut -d= -f2- | tr -d '\r')"
+          echo "APP_VERSION=${ver}" >> "$GITHUB_ENV"
+          echo "name=${ver}" >> "$GITHUB_OUTPUT"
+      - name: Cache extracted Office runtime
+        id: office-cache
         uses: actions/cache@v6
         with:
-          path: ~/.cache/foliodock/libreoffice-26.2.6.3
-          key: libreoffice-26.2.6.3-fdroid-131-129
+          path: |
+            app/src/main/office-assets
+            app/src/main/jniLibs
+            ~/.cache/foliodock/libreoffice-26.2.6.3
+          key: libreoffice-26.2.6.3-extracted-fdroid-131-129
       - name: Prepare checksum-pinned Office runtime
+        if: steps.office-cache.outputs.cache-hit != 'true'
         run: ./scripts/prepare-office-engine.sh
-      - name: Unit tests and Android lint
-        run: ./gradlew --no-daemon testDebugUnitTest lintDebug
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Android lint (pull request)
+        if: github.event_name == 'pull_request'
+        run: ./gradlew --no-daemon lintDebug
       - name: Build pull-request debug APK
         if: github.event_name == 'pull_request'
         run: ./gradlew --no-daemon assembleDebug
