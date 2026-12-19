@@ -1,14 +1,24 @@
 # FolioDock
 
-An offline, zero-tracking Android document reader with a pure monochrome AMOLED-black UI, device-wide document discovery, native PDF zoom/navigation, and a real LibreOffice layout engine. Office pages are rendered with their original layouts rather than flattened into extracted text.
+An offline, zero-tracking Android document reader with **Default** (pure `#000000` AMOLED) and **Liquid Glass** (iOS-inspired translucent blur & refraction) themes, device-wide document discovery, native multi-page PDF viewing with thumbnail grids, and a real **LibreOffice** layout engine. Office pages are rendered with their original layouts rather than flattened into extracted text.
 
 <p align="center">
-  <img src="docs/screenshots/amoled-library.png" alt="FolioDock monochrome AMOLED homepage after storage scanning" width="240">
+  <img src="docs/screenshots/home-default.png" alt="FolioDock 4.4 Default AMOLED homepage with format chips and folder filter pills" width="220">
   &nbsp;&nbsp;
-  <img src="docs/screenshots/pptx-slide-3.png" alt="FolioDock rendering the third slide with slide navigation and night page colors" width="240">
+  <img src="docs/screenshots/home-liquid-glass.png" alt="FolioDock 4.4 Liquid Glass homepage with floating dock and frosted header" width="220">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/settings-liquid-glass.png" alt="FolioDock 4.4 Settings tab in Liquid Glass theme" width="220">
 </p>
 
-Actual Android screenshots. See the [QA record](docs/ANDROID_QA.md) for update-data retention, storage discovery, and multi-slide verification notes.
+<p align="center">
+  <img src="docs/screenshots/pdf-reader-glass.png" alt="FolioDock 4.4 multi-page PDF reader with floating Liquid Glass navigation pill" width="220">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/pdf-thumbnail-grid.png" alt="FolioDock 4.4 PDF thumbnail grid modal sheet" width="220">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/reader-menu-sheet.png" alt="FolioDock 4.4 grouped-card Reader options sheet" width="220">
+</p>
+
+<p align="center"><sub>Real Android 15 (API 35) screenshots captured from the signed <strong>v4.4</strong> release build.</sub></p>
 
 ---
 
@@ -21,30 +31,36 @@ Open [Releases](https://github.com/virgil48YT/foliodock/releases/latest) and dow
 
 Release assets are raw `.apk` files (not ZIP archives), accompanied by `SHA256SUMS.txt`. Requires **Android 8.0+** (no 32-bit ARM build). The APK bundles the native LibreOffice engine and fonts for fully offline rendering.
 
-> **Updating:** Install the newer APK directly over your existing release-signed app — **do not uninstall first.** The package ID (`app.foliodock`) and persistent release signing key stay the same, while CI increments the internal Android version code on every build. Your imported copies, pinned files, reading positions, preferences, and device index are preserved.
->
-> Only the earliest debug-signed prototype uses a different signing key and requires a one-time migration.
+> **Updating:** Install the newer APK directly over your existing release-signed app — **do not uninstall first.** The package ID (`app.foliodock`) and persistent release signing key stay the same, while CI increments the internal Android version code on every build (`44xxxx` for 4.4). Your imported copies, pins, bookmarks, reading positions, theme/accent choices, and device index are preserved.
 
 ---
 
-## Highlights & Reading Experience
+## Highlights in 4.4
+
+### Themes & Navigation
+- **Default & Liquid Glass Themes:** Switch between **Default** (pure `#000000` AMOLED monochrome cards) and **Liquid Glass** (subtle ambient obsidian backdrop, frosted top header, translucent cards, and real GPU blur/refraction).
+- **Interactive Floating Liquid Glass Dock:** Centered 3-tab stadium pill (**Files**, **Recent**, **Settings**) with frosted charcoal glass, specular rim, bold filled icons, and a draggable lens bubble that magnifies icons, splits colors dynamically (accent inside the lens, white outside), and runs a 5-band chromatic dispersion AGSL shader on Android 13+. Press, hold, and slide between tabs with damped spring physics and subtle haptics.
+- **Accent Color Picker:** Choose **iOS Blue**, **Pure White**, **Mint**, **Amber**, or **Coral** with live swatches — applied across active tabs, dock lens, switches, Continue Reading, checkmarks, folder pills, and thumbnail outlines.
+- **Grouped-Card Menus & Settings Tab:** Clean slide-up `SettingsSheet` panels with uppercase section headers, inset dividers, crisp Canvas vector line icons, animated iOS-style `GlassSwitch` toggles, and Android 12+ hardware `RenderEffect` backdrop blur behind modal sheets.
+- **Home Screen App Shortcuts:** Long-press the FolioDock launcher icon to jump straight to **Resume reading**, **Recent**, or **Open file**.
 
 ### Library & Discovery
-- **Monochrome AMOLED UI:** Pure `#000000` background, high-contrast white/gray controls, and no accent bloat. Adaptive launcher icon with Android 13+ themed-icon support.
-- **Format Filters & Search:** Horizontally scrollable chips (`All`, `PDF`, `DOCX`, `PPTX`, `XLSX`, `DOC`, `PPT`, `XLS`, `ODT`, `ODS`, `ODP`, `TXT`, `CSV`, `RTF`, `MD`, `TSV`) plus `Word`, `Excel`, and `PowerPoint` family shortcuts. Instant filtering without rebuilding the screen, with debounced search and pagination (100 rows at a time with **Show more**).
-- **Sort & Pin:** Sort documents by **Recent**, **Name (A–Z)**, **Size (largest)**, or **File type**. Long-press any document to **Pin to top** (`★`), share, or view details.
-- **Live Device Scanning:** Walks accessible shared storage and mounted volumes with live progress counts (`documents found · files checked`), cancellation (**Stop**), and a persistent local index.
-- **Preview Cache Control:** Opened device files are copied into an app-private cache automatically trimmed at 250 MB. Use **Library options → Clear preview cache** to free space anytime without touching original files.
+- **Format Chips & Folder Filter Pills:** Horizontally scrollable format chips (`All`, `PDF`, `DOCX`, `PPTX`, `XLSX`, `DOC`, `PPT`, `XLS`, `ODT`, `ODS`, `ODP`, `TXT`, `CSV`, `RTF`, `MD`, `TSV`, plus `Word`, `Excel`, and `PowerPoint` family shortcuts) paired with automatic **Folder Filter Pills** (`All folders`, `Imported`, and discovered storage folders sorted by count).
+- **Colored Folded-Corner Badges:** Distinct file-type badges across document rows and filter chips (`PDF` red, `Word` blue, `PowerPoint` orange, `Excel`/`CSV` green, `Text`/`MD` slate).
+- **Continue Reading Card:** Jump straight back into your last opened document and saved page from the top of **Files**.
+- **Sort, Pin & Search:** Sort by **Recent**, **Name (A–Z)**, **Size**, or **File type**. Long-press any document to **Pin to top** (`★`), share, or view details. Debounced search and in-place filtering keep large libraries responsive.
+- **Live Device Scanning:** Walks accessible shared storage and mounted volumes with live progress counts (`documents · files checked`), cancellation (**Stop**), and a persistent local index.
+- **Preview Cache Management:** Opened device files are cached privately with an automatic 250 MB LRU trim, plus **Settings → Clear preview cache** to free space anytime without touching originals.
 
 ### Readers
-- **Native Multi-Page PDF Reader:** Exact viewport-based lazy rendering with a 6-page LRU bitmap cache so multi-page PDFs stay reliable and responsive. Supports **pinch-to-zoom (up to 5×)**, **double-tap zoom**, smooth panning/fling, high-resolution zoom re-rendering, a compact **48 dp bottom page bar** (`‹`, `Page X of Y ▾`, `›`), jump-to-page chooser, and **Print PDF** via Android's built-in `PrintManager`.
-- **Full Office Layout Engine:** Powered offline by **LibreOffice 26.2.6.3**, rendering page geometry, styles, tables, images, drawings, and supported charts. Includes pinch-to-zoom, drag-to-pan, double-tap zoom, preserved zoom across same-size pages/slides, and horizontal **swipe left/right** between pages/slides when zoomed to fit.
-- **Unified Multi-Part Navigation:** Compact bottom navigation bar for **all** multi-part documents — `Page X of Y` (Writer/PDF), `Sheet X of Y` (Calc), and `Slide X of Y` (Impress) — with a tappable chooser dialog.
-- **Reading Position Memory:** Automatically remembers and restores your last page, slide, or sheet when you reopen a document.
-- **Markdown Preview:** `.md` files render with lightweight native styling (headings, bold, italic, inline/fenced code blocks, bullet lists, and blockquotes). Toggle between **Rendered Markdown** and **Raw Markdown source** from the reader menu.
-- **Night Page Colors:** Optional bitmap color inversion for PDF and Office pages without modifying the source file.
-- **Focus Controls:** Single-tap to toggle fullscreen chrome (top bar & bottom navigation). Optional **Keep screen on** toggle and **Document info** dialog (size, modified time, page/part count, format).
-- **Text Search:** TXT, Markdown, CSV, and TSV support searchable text and paginated table previews. Supported modern Office formats include an optional **Text preview** for search; return to LibreOffice rendering with **Full layout**.
+- **Multi-Page PDF Reader:** Custom viewport-based lazy renderer with a 6-page LRU bitmap cache, **pinch-to-zoom (up to 5×)**, double-tap zoom, smooth fling scrolling, high-resolution zoom re-rendering, and **Print PDF** via Android's `PrintManager`.
+- **Full Office Layout Engine:** Powered offline by **LibreOffice 26.2.6.3**, rendering page geometry, styles, tables, images, drawings, and supported charts. Supports pinch-to-zoom, pan, double-tap zoom, preserved zoom across same-size pages/slides, and horizontal swipe left/right when zoomed to fit.
+- **Thumbnail Grid for PDF & PowerPoint / Office:** Tap the bottom bar counter or grid button (`⊞`) to visually browse lazy-rendered page/slide thumbnails (2-column landscape / 3–4-column portrait), with current-page accent rings, bookmark dots, bounded LRU caching, and a **List** switcher.
+- **Floating Liquid Glass Reader Bar:** Compact smoky glass bottom pill (`‹`, `Page X of Y`, `⊞`, `›`) in **Liquid Glass** mode with real backdrop blur/refraction over the live page, and a clean full-width `#000000` bar in **Default** mode.
+- **Bookmarks & Reading Position:** Bookmark any page, slide, or sheet from the Reader 3-dot sheet, jump back from the saved **Bookmarks** list, and automatically resume where you left off.
+- **Share Page as PNG:** Export the currently viewed PDF page or Office view as a PNG directly from the Reader menu.
+- **Markdown Preview:** `.md` files render with lightweight native styling (headings, bold, italic, inline/fenced code blocks, lists, blockquotes), with a toggle to view raw source.
+- **Focus Controls:** Single-tap to toggle fullscreen chrome, optional **Keep screen on**, **Night page colors** (non-destructive bitmap inversion), **Document info**, and **Check for updates** link (opens GitHub Releases in your browser; zero `INTERNET` permission).
 
 ---
 
@@ -52,14 +68,14 @@ Release assets are raw `.apk` files (not ZIP archives), accompanied by `SHA256SU
 
 | Family | Formats | Engine |
 | --- | --- | --- |
-| PDF | `PDF` | Native Android `PdfRenderer` (multi-page, zoom/pan, print) |
+| PDF | `PDF` | Native Android `PdfRenderer` (multi-page, zoom/pan, thumbnail grid, print) |
 | Word / Writer | `DOC`, `DOCX`, `DOCM`, `DOT`, `DOTX`, `DOTM`, `ODT`, `OTT`, `FODT`, `RTF` | LibreOffice 26.2.6.3 |
 | Excel / Calc | `XLS`, `XLSX`, `XLSM`, `XLT`, `XLTX`, `XLTM`, `XLSB`, `ODS`, `OTS`, `FODS` | LibreOffice 26.2.6.3 |
 | PowerPoint / Impress | `PPT`, `PPTX`, `PPTM`, `PPS`, `PPSX`, `PPSM`, `POT`, `POTX`, `POTM`, `ODP`, `OTP`, `FODP` | LibreOffice 26.2.6.3 |
 | Draw | `ODG`, `OTG`, `FODG` | LibreOffice 26.2.6.3 |
-| Text / Data | `TXT`, `MD`, `CSV`, `TSV` | Bounded text, Markdown, & table reader |
+| Text / Data | `TXT`, `MD`, `CSV`, `TSV` | Bounded text, Markdown & table reader |
 
-> **Limitations:** Office mode is read-only (no editing, annotations, or saving) and is not guaranteed to be pixel-identical to Microsoft Office due to font substitution or advanced embedded objects. Macros and VBA are disabled. Password-protected/encrypted files require an external app. PDF text search and selection are not implemented.
+> **Limitations:** Office mode is read-only (no editing, annotations, or saving) and is not guaranteed to be pixel-identical to Microsoft Office due to font substitution or complex embedded objects. Macros and VBA are disabled. Password-protected/encrypted files require an external app. PDF text search and selection are not implemented.
 
 ---
 
